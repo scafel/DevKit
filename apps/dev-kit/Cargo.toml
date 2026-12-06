@@ -1,0 +1,24 @@
+# =============================================================================
+# dev-kit：DevKit GUI 可执行包
+# 仅作为入口壳，实际逻辑由 dev-kit-gui 提供。
+# =============================================================================
+
+# 包元数据
+[package]
+# 包名，同时决定可执行文件名 dev-kit
+name = "dev-kit"
+# 版本继承工作区
+version.workspace = true
+# edition 继承工作区
+edition.workspace = true
+# 最低 Rust 版本继承工作区
+rust-version.workspace = true
+# 包用途说明
+description = "DevKit GUI 可执行入口"
+# 不发布到 crates.io
+publish = false
+
+# 运行期依赖
+[dependencies]
+# 界面层：提供 bootstrap 与主窗口
+dev-kit-gui = { workspace = true }

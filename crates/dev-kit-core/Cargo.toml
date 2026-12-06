@@ -1,0 +1,32 @@
+# =============================================================================
+# dev-kit-core：DevKit 通用核心层
+# 版本、edition 与 rust-version 均继承工作区配置。
+# =============================================================================
+
+# 包元数据
+[package]
+# crate 名称，同时作为库名
+name = "dev-kit-core"
+# 版本继承工作区
+version.workspace = true
+# edition 继承工作区
+edition.workspace = true
+# 最低 Rust 版本继承工作区
+rust-version.workspace = true
+# 包用途说明
+description = "DevKit 通用核心层：domain / manifest / storage / ipc / logging 与业务用例"
+# 不发布到 crates.io
+publish = false
+
+# 运行期依赖（版本均取自工作区共享声明）
+[dependencies]
+# 序列化/反序列化框架
+serde = { workspace = true }
+# JSON 序列化
+serde_json = { workspace = true }
+# SQLite 访问
+rusqlite = { workspace = true }
+# TOML 解析（Manifest）
+toml = { workspace = true }
+# UUID 生成
+uuid = { workspace = true }

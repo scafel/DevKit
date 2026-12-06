@@ -1,0 +1,56 @@
+# =============================================================================
+# DevKit 工作区清单
+# 用途：声明 workspace 成员、统一包版本/edition/rust-version 与共享依赖版本；
+#       各成员通过 `xxx.workspace = true` 继承，避免版本漂移。
+# =============================================================================
+
+# 声明 Cargo 工作区（本身不产出包）
+[workspace]
+# 依赖解析器版本，与 edition 2024 配套
+resolver = "3"
+# 工作区成员 crate 列表
+members = [
+    # 核心层：domain / manifest / storage / ipc / logging 与业务用例
+    "crates/dev-kit-core",
+    # Agent 层：单实例、服务监督、状态机与 IPC server
+    "crates/dev-kit-agent",
+    # 界面层：Slint + ViewModel + 系统托盘
+    "crates/dev-kit-gui",
+    # GUI 可执行入口
+    "apps/dev-kit",
+    # Agent 可执行入口
+    "apps/dev-kit-agent",
+]
+
+# 工作区统一的包元数据，成员用 .workspace = true 继承
+[workspace.package]
+# 统一版本号（打包脚本 package.ps1 也从此处读取）
+version = "0.1.0"
+# 统一 Rust edition
+edition = "2024"
+# 统一最低支持 Rust 版本
+rust-version = "1.100"
+
+# 工作区共享第三方依赖的版本与特性声明
+[workspace.dependencies]
+# 序列化/反序列化框架，启用 derive 宏
+serde = { version = "1", features = ["derive"] }
+# JSON 序列化实现
+serde_json = "1"
+# TOML 解析与序列化
+toml = "0.8"
+# SQLite 绑定，bundled 内置 SQLite，免系统库依赖
+rusqlite = { version = "0.32", features = ["bundled"] }
+# UUID 生成，启用 v4 与 serde 支持
+uuid = { version = "1", features = ["v4", "serde"] }
+# 异步运行时，启用 IO/网络/同步/时间等所需特性
+tokio = { version = "1", features = ["io-util", "rt", "rt-multi-thread", "macros", "net", "sync", "time"] }
+# Unix 平台系统调用绑定
+libc = "0.2"
+# Windows API 绑定，启用安全/进程/Job 对象/控制台/窗口消息等特性
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Memory", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
+
+# 工作区内部 crate 的路径依赖
+dev-kit-core = { path = "crates/dev-kit-core" }
+dev-kit-agent = { path = "crates/dev-kit-agent" }
+dev-kit-gui = { path = "crates/dev-kit-gui" }

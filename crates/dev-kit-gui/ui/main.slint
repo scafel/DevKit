@@ -1,0 +1,1863 @@
+// =============================================================================
+// DevKit 桌面主界面（Slint 源文件）
+// -----------------------------------------------------------------------------
+// 界面结构：
+//   · 顶部标题栏：装饰圆点、品牌文字、Agent 状态徽标、刷新 / 退出按钮；
+//   · 左侧导航栏：品牌区、工作区导航、系统导航、底部数据与进程说明；
+//   · 右侧内容区：按 current-page 路由到不同页面
+//       0 = Dashboard  1 = SDK  2 = Services  8 = 项目环境
+//       4 = Settings   6 = 环境变量  5 = About  7 = 帮助预览
+//   · 浮层：退出确认对话框、右下角 Toast 提示。
+// 数据流：Rust 侧 ViewModel 通过 in property 注入数据，用户操作通过 callback 回传。
+// 维护说明：新增页面时同步补充 current-page 路由与导航项。
+// =============================================================================
+
+// 引入 Slint 标准控件库中的列表视图与滚动视图
+import { ListView, ScrollView } from "std-widgets.slint";
+
+// 版本选择器单项：行内版本按钮（P1-13）
+export struct VersionItem {
+    // 版本唯一标识，用于激活/切换回调
+    id: string,
+    // 版本号文本
+    version: string,
+    // 是否为当前激活版本
+    current: bool,
+}
+
+// 事件流行数据：Dashboard「最近事件」列表的每一行
+export struct EventRow {
+    // 事件全局递增序号
+    sequence: int,
+    // 事件发生时间文本
+    time: string,
+    // 事件类型文本
+    event: string,
+    // 事件描述消息
+    message: string,
+}
+
+// SDK 包行数据：SDK 页每 package_id 一行（P1-13 收敛）
+export struct SdkVersionRow {
+    // 所属包标识（Manifest 中的 package id）
+    package-id: string,
+    // 包展示名称
+    name: string,
+    // 当前激活版本号文本
+    current-version: string,
+    // 版本数量摘要（如 "2 个版本"）
+    version-count: string,
+    // 行内版本选择器条目
+    versions: [VersionItem],
+}
+
+// 服务版本行数据：Services 页「版本切换」列表的每一行
+export struct ServiceVersionRow {
+    // 服务唯一标识
+    service-id: string,
+    // 服务展示名称
+    service-name: string,
+    // 版本唯一标识，用于切换回调
+    version-id: string,
+    // 版本号文本
+    version: string,
+    // 是否为该服务当前使用的版本
+    current: bool,
+}
+
+// 服务行数据：Services 页表格的每一行（含行内版本选择器）
+export struct ServiceRow {
+    // 服务唯一标识，用于启动/停止等回调定位目标
+    id: string,
+    // 服务展示名称
+    name: string,
+    // 当前生效的版本号文本
+    version: string,
+    // 运行状态文本（如 Running / Stopped / Failed）
+    state: string,
+    // 端口健康检查结果文本
+    health: string,
+    // 受管进程 PID 文本，未运行时通常为空
+    pid: string,
+    // 行内版本选择器条目（P1-13）
+    versions: [VersionItem],
+}
+
+// 环境变量行数据：环境变量页表格的每一行
+export struct EnvironmentRow {
+    // 变量名
+    name: string,
+    // 变量值
+    value: string,
+    // 用户环境中的写入状态文本（如 已加入 / 未加入）
+    applied: string,
+}
+
+// 帮助文档排版块：Markdown 预览中的一段文本
+export struct HelpBlock {
+    // 该块的文本内容
+    text: string,
+    // 标题层级，0 表示正文，1~3 表示对应级别标题
+    level: int,
+    // 是否为代码块（等宽字体 + 底色）
+    mono: bool,
+}
+
+// 项目环境行数据：项目环境页表格的每一行
+export struct ProjectRow {
+    // 项目唯一标识，用于切换回调
+    id: string,
+    // 项目展示名称
+    name: string,
+    // 项目说明文字
+    description: string,
+    // 环境变量与 PATH 的摘要信息
+    detail: string,
+    // 状态文本（如 已激活 / 未激活）
+    status: string,
+    // 是否为当前激活项目
+    active: bool,
+}
+
+// 左侧导航条目：序号 + 名称 + 可选标签，整行可点击
+component NavEntry inherits Rectangle {
+    // 导航显示文字
+    in property <string> label;
+    // 左侧显示的顺序编号，默认空字符串
+    in property <string> index: "";
+    // 右侧附加标签（如运行中服务数），为空则不显示
+    in property <string> tag: "";
+    // 是否处于选中态，决定配色
+    in property <bool> active: false;
+    // 点击导航时向上层抛出的事件
+    callback go();
+
+    // 条目固定高度
+    height: 34px;
+    // 圆角半径
+    border-radius: 7px;
+    // 选中时用深色底，未选中为透明
+    background: active ? #2a2d36 : transparent;
+
+    // 横向布局：左侧编号、名称、可选标签
+    HorizontalLayout {
+        // 左侧内边距
+        padding-left: 9px;
+        // 右侧内边距
+        padding-right: 9px;
+        // 子元素间距
+        spacing: 8px;
+        // 序号文本
+        Text {
+            // 固定宽度，保证各条目序号对齐
+            width: 18px;
+            // 绑定序号内容
+            text: index;
+            // 使用等宽字体
+            font-family: "Consolas";
+            // 字号
+            font-size: 10px;
+            // 选中/未选中使用不同文字颜色
+            color: active ? #a8adb8 : #a29b8c;
+            // 垂直居中对齐
+            vertical-alignment: center;
+        }
+        // 名称文本
+        Text {
+            // 绑定名称内容
+            text: label;
+            // 占满剩余横向空间
+            horizontal-stretch: 1;
+            // 字号
+            font-size: 13px;
+            // 选中时浅色文字，未选中时深色文字
+            color: active ? #f6f4ee : #3a3d45;
+            // 垂直居中对齐
+            vertical-alignment: center;
+        }
+        // 仅当标签非空时渲染右侧小标签
+        if tag != "" : Rectangle {
+            // 标签高度
+            height: 17px;
+            // 标签圆角
+            border-radius: 4px;
+            // 随选中态切换标签底色
+            background: active ? #3d424c : #e7e2d6;
+            // 标签内部横向布局
+            HorizontalLayout {
+                // 左侧内边距
+                padding-left: 5px;
+                // 右侧内边距
+                padding-right: 5px;
+                // 标签文字
+                Text {
+                    // 绑定标签内容
+                    text: tag;
+                    // 等宽字体
+                    font-family: "Consolas";
+                    // 字号
+                    font-size: 9px;
+                    // 随选中态切换标签文字颜色
+                    color: active ? #dfe3ea : #6b6f78;
+                    // 垂直居中对齐
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+    // 整行热区，负责接收点击
+    TouchArea {
+        // 点击后向上层转发 go 事件
+        clicked => { root.go(); }
+    }
+}
+
+// 通用操作按钮：支持主要/次要样式与禁用态
+component ActionButton inherits Rectangle {
+    // 按钮文字
+    in property <string> text;
+    // 是否为主要按钮（深色填充）
+    in property <bool> primary: false;
+    // 是否可用，禁用时置灰且不响应点击
+    in property <bool> enabled: true;
+    // 点击时向上层抛出的事件
+    callback clicked();
+
+    // 按钮固定高度
+    height: 29px;
+    // 圆角半径
+    border-radius: 6px;
+    // 背景：禁用态浅灰，主要态深色，次要态近白
+    background: !enabled ? #ece8de : primary ? #2a2d36 : #fbfaf6;
+    // 边框宽度
+    border-width: 1px;
+    // 边框颜色：主要态深色，次要态浅色
+    border-color: primary ? #2a2d36 : #d8d2c4;
+
+    // 横向布局，居中承载按钮文字
+    HorizontalLayout {
+        // 左侧内边距
+        padding-left: 11px;
+        // 右侧内边距
+        padding-right: 11px;
+        // 按钮文字
+        Text {
+            // 绑定按钮文字
+            text: root.text;
+            // 字号
+            font-size: 12px;
+            // 文字颜色随禁用态与主要态切换
+            color: !root.enabled ? #aaa294 : root.primary ? #f6f4ee : #3a3d45;
+            // 垂直居中对齐
+            vertical-alignment: center;
+        }
+    }
+    // 按钮热区
+    TouchArea {
+        // 点击处理
+        clicked => {
+            // 仅在可用状态下向外抛出 clicked 事件
+            if (root.enabled) {
+                root.clicked();
+            }
+        }
+    }
+}
+
+// 行内小按钮：用于环境变量单条加入/移除
+component MiniButton inherits Rectangle {
+    // 按钮文字
+    in property <string> text;
+    // 是否为危险操作（红色文字）
+    in property <bool> danger: false;
+    // 点击时向上层抛出的事件
+    callback clicked();
+
+    // 按钮固定高度
+    height: 22px;
+    // 圆角半径
+    border-radius: 5px;
+    // 近白底色
+    background: #fbfaf6;
+    // 边框宽度
+    border-width: 1px;
+    // 边框颜色
+    border-color: #d8d2c4;
+
+    // 横向布局，居中承载按钮文字
+    HorizontalLayout {
+        // 左侧内边距
+        padding-left: 7px;
+        // 右侧内边距
+        padding-right: 7px;
+        // 按钮文字
+        Text {
+            // 绑定按钮文字
+            text: root.text;
+            // 字号
+            font-size: 10px;
+            // 危险操作使用红色文字
+            color: root.danger ? #b23a2e : #3a3d45;
+            // 垂直居中对齐
+            vertical-alignment: center;
+        }
+    }
+    // 按钮热区
+    TouchArea {
+        // 点击处理
+        clicked => {
+            // 向外抛出点击事件
+            root.clicked();
+        }
+    }
+}
+
+// 状态徽标：按 tone 切换配色，用于状态标签
+component Badge inherits Rectangle {
+    // 徽标文字
+    in property <string> text;
+    // 色调：0 绿 / 1 黄 / 2 红 / 其它为蓝
+    in property <int> tone: 0;
+
+    // 徽标高度
+    height: 19px;
+    // 圆角半径
+    border-radius: 4px;
+    // 根据色调选择背景色
+    background: tone == 0 ? #e2efe5 : tone == 1 ? #ece8dd : tone == 2 ? #f6e2df : #e3ebf4;
+
+    // 横向布局，承载徽标文字
+    HorizontalLayout {
+        // 左侧内边距
+        padding-left: 6px;
+        // 右侧内边距
+        padding-right: 6px;
+        // 徽标文字
+        Text {
+            // 绑定徽标文字
+            text: root.text;
+            // 等宽字体
+            font-family: "Consolas";
+            // 字号
+            font-size: 9px;
+            // 根据色调选择文字颜色
+            color: tone == 0 ? #3f6f4f : tone == 1 ? #7a7263 : tone == 2 ? #b23a2e : #3f6fa8;
+            // 垂直居中对齐
+            vertical-alignment: center;
+        }
+    }
+}
+
+// 统计卡片：用于 Dashboard 顶部指标展示
+component StatCard inherits Rectangle {
+    // 指标名称
+    in property <string> label;
+    // 指标数值
+    in property <string> value;
+    // 指标补充说明
+    in property <string> note;
+    // 数值文字颜色，默认深色
+    in property <color> value-color: #2a2d36;
+
+    // 卡片固定高度
+    height: 96px;
+    // 卡片背景色
+    background: #fbfaf6;
+    // 边框宽度
+    border-width: 1px;
+    // 边框颜色
+    border-color: #ddd8cc;
+    // 圆角半径
+    border-radius: 9px;
+
+    // 纵向布局：名称、数值、说明
+    VerticalLayout {
+        // 内边距
+        padding: 13px;
+        // 子元素间距
+        spacing: 2px;
+        // 指标名称
+        Text {
+            // 绑定名称
+            text: label;
+            // 等宽字体
+            font-family: "Consolas";
+            // 字号
+            font-size: 9px;
+            // 次要文字颜色
+            color: #8b8578;
+        }
+        // 指标数值
+        Text {
+            // 绑定数值
+            text: value;
+            // 大号字号
+            font-size: 27px;
+            // 加粗
+            font-weight: 700;
+            // 数值颜色由外部指定
+            color: value-color;
+        }
+        // 指标说明
+        Text {
+            // 绑定说明
+            text: note;
+            // 字号
+            font-size: 10px;
+            // 弱化文字颜色
+            color: #9a948a;
+        }
+    }
+}
+
+// 通用卡片容器：统一背景、边框与圆角
+component Card inherits Rectangle {
+    // 卡片背景色
+    background: #fbfaf6;
+    // 边框宽度
+    border-width: 1px;
+    // 边框颜色
+    border-color: #ddd8cc;
+    // 圆角半径
+    border-radius: 9px;
+}
+
+// 区块标题文本：统一字号、字重与颜色
+component SectionTitle inherits Text {
+    // 字号
+    font-size: 14px;
+    // 半粗字重
+    font-weight: 600;
+    // 主文字颜色
+    color: #2a2d36;
+}
+
+// 等宽小字：用于标签、路径、标识等辅助文字
+component MonoText inherits Text {
+    // 等宽字体
+    font-family: "Consolas";
+    // 字号
+    font-size: 10px;
+    // 次要文字颜色
+    color: #6b6f78;
+}
+
+// 页面标题区：眉题 + 主标题 + 描述
+component PageHeader inherits VerticalLayout {
+    // 眉题（英文小标签）
+    in property <string> kicker;
+    // 主标题
+    in property <string> title;
+    // 页面描述
+    in property <string> description;
+    // 三段文字之间的间距
+    spacing: 3px;
+    // 眉题文字
+    Text {
+        // 绑定眉题
+        text: root.kicker;
+        // 等宽字体
+        font-family: "Consolas";
+        // 字号
+        font-size: 9px;
+        // 字间距
+        letter-spacing: 1.2px;
+        // 强调色
+        color: #b0642f;
+    }
+    // 主标题文字
+    Text {
+        // 绑定标题
+        text: root.title;
+        // 大号字号
+        font-size: 23px;
+        // 加粗
+        font-weight: 700;
+        // 主文字颜色
+        color: #2a2d36;
+    }
+    // 描述文字
+    Text {
+        // 绑定描述
+        text: root.description;
+        // 字号
+        font-size: 11px;
+        // 次要文字颜色
+        color: #7a7365;
+    }
+}
+
+// 应用主窗口：承载标题栏、导航、各路由页面与浮层
+export component AppWindow inherits Window {
+    // 窗口标题
+    title: "DevKit";
+    // 窗口图标
+    icon: @image-url("assets/logo.png");
+    // 初始窗口宽度
+    width: 1180px;
+    // 初始窗口高度
+    height: 760px;
+    // 窗口底色
+    background: #f6f4ee;
+
+    // Agent 连接状态摘要（标题栏右侧徽标）
+    in property <string> agent-summary: "正在连接 Agent…";
+    // 已登记服务总数文本
+    in property <string> total-text: "0";
+    // 运行中服务数文本
+    in property <string> running-text: "0";
+    // 异常退出服务数文本
+    in property <string> failed-text: "0";
+    // 可切换 SDK 版本数文本
+    in property <string> sdk-count-text: "0";
+    // 当前激活项目名称文本
+    in property <string> active-project-text: "未选择";
+    // 服务列表数据
+    in property <[ServiceRow]> services;
+    // 最近事件列表数据
+    in property <[EventRow]> events;
+    // SDK 版本列表数据
+    in property <[SdkVersionRow]> sdk-versions;
+    // 服务版本列表数据
+    in property <[ServiceVersionRow]> service-versions;
+    // 环境变量列表数据
+    in property <[EnvironmentRow]> environment-vars;
+    // 环境变量写入结果提示文本
+    in property <string> environment-status;
+    // 项目环境列表数据
+    in property <[ProjectRow]> projects;
+    // 项目配置文件路径文本
+    in property <string> project-config-path;
+    // 当前路由页索引
+    in property <int> current-page: 0;
+    // 退出确认对话框是否可见
+    in property <bool> exit-dialog-visible: false;
+    // 是否正在执行退出流程（用于禁用按钮）
+    in property <bool> exit-busy: false;
+    // 是否展示「强制退出」按钮
+    in property <bool> force-visible: false;
+    // 退出失败等提示信息
+    in property <string> exit-message: "";
+    // 服务输出查看对话框是否可见
+    in property <bool> output-dialog-visible: false;
+    // 服务输出查看标题（服务名）
+    in property <string> output-title: "";
+    // 服务输出正文（stdout/stderr/事件合并文本）
+    in property <string> output-body: "";
+    // Toast 是否可见
+    in property <bool> toast-visible: false;
+    // Toast 显示文本
+    in property <string> toast-text: "";
+    // 帮助页标题
+    in property <string> help-title: "帮助";
+    // 帮助页排版块列表
+    in property <[HelpBlock]> help-blocks;
+    // 从帮助页返回时回到的页索引
+    in property <int> help-back-page: 1;
+    // 系统/操作系统信息文本
+    in property <string> system-os: "—";
+    // 应用构建信息文本
+    in property <string> system-app: "—";
+    // Agent 版本信息文本
+    in property <string> system-agent: "—";
+    // Agent 安装目录文本
+    in property <string> system-root: "—";
+    // About 页「项目目标」正文
+    in property <string> about-goals: "";
+    // About 页「开源组件与授权」正文
+    in property <string> about-components: "";
+    // About 页「更新日志」正文
+    in property <string> about-changelog: "";
+
+    // 刷新当前页数据
+    callback refresh();
+    // 切换到指定页
+    callback navigate(int);
+    // 启动指定服务
+    callback start-service(string);
+    // 停止指定服务
+    callback stop-service(string);
+    // 重启指定服务
+    callback restart-service(string);
+    // 强制终止指定服务
+    callback force-service(string);
+    // 重载指定服务配置
+    callback reload-service(string);
+    // 批量启动全部服务
+    callback start-all-services();
+    // 批量停止全部服务
+    callback stop-all-services();
+    // 批量重启全部服务
+    callback restart-all-services();
+    // 查看指定服务的输出/事件（服务 id）
+    callback show-service-output(string);
+    // 激活指定 SDK 的指定版本
+    callback activate-sdk-version(string, string);
+    // 切换指定服务的版本
+    callback switch-service-version(string, string);
+    // 用系统文件管理器打开指定目录
+    callback open-directory(string);
+    // 按包标识打开包目录
+    callback open-package-directory(string);
+    // 打开指定主题的帮助页
+    callback open-help(string);
+    // 将当前变量写入用户环境
+    callback apply-environment();
+    // 将单条变量加入用户环境（名称、值）
+    callback apply-env-entry(string, string);
+    // 将单条变量从用户环境移除（名称、值）
+    callback remove-env-entry(string, string);
+    // 切换到指定项目环境
+    callback switch-project(string);
+    // 打开项目配置文件所在目录
+    callback open-project-config();
+    // 请求退出（弹出确认框）
+    callback request-exit();
+    // 确认退出：0=最小化托盘 1=退出并保留服务（默认） 2=退出并停止全部；force 由 confirm-force-exit 承担
+    callback confirm-exit(int);
+    // 强制停止全部并退出
+    callback confirm-force-exit();
+    // 取消退出
+    callback cancel-exit();
+    // 关闭服务输出查看对话框
+    callback close-output();
+    // 窗口关闭请求，返回 true 表示允许关闭
+    callback close-requested() -> bool;
+
+    // 主纵向布局：标题栏 + 分隔线 + 主体
+    VerticalLayout {
+        // 顶部标题栏容器
+        Rectangle {
+            // 标题栏高度
+            height: 46px;
+            // 标题栏底色
+            background: #f6f4ee;
+            // 标题栏横向布局
+            HorizontalLayout {
+                // 左侧内边距
+                padding-left: 14px;
+                // 右侧内边距
+                padding-right: 14px;
+                // 子元素间距
+                spacing: 10px;
+                // 装饰圆点：红色
+                VerticalLayout { width: 9px; alignment: center; Rectangle { width: 9px; height: 9px; border-radius: 5px; background: #c96b5a; } }
+                // 装饰圆点：黄色
+                VerticalLayout { width: 9px; alignment: center; Rectangle { width: 9px; height: 9px; border-radius: 5px; background: #c9a25a; } }
+                // 装饰圆点：绿色
+                VerticalLayout { width: 9px; alignment: center; Rectangle { width: 9px; height: 9px; border-radius: 5px; background: #6f9a72; } }
+                // 圆点与文字之间的间距
+                Rectangle { width: 6px; }
+                // 品牌文字
+                Text {
+                    // 品牌名
+                    text: "DEVKIT";
+                    // 等宽字体
+                    font-family: "Consolas";
+                    // 字号
+                    font-size: 11px;
+                    // 字间距
+                    letter-spacing: 1.5px;
+                    // 主文字颜色
+                    color: #3a3d45;
+                    // 垂直居中对齐
+                    vertical-alignment: center;
+                }
+                // 副标题文字
+                Text {
+                    // 副标题内容
+                    text: "SDK / SERVICES CONTROL";
+                    // 等宽字体
+                    font-family: "Consolas";
+                    // 字号
+                    font-size: 9px;
+                    // 弱化文字颜色
+                    color: #9a948a;
+                    // 垂直居中对齐
+                    vertical-alignment: center;
+                }
+                // 弹性占位，把后续内容推到右侧
+                Rectangle { horizontal-stretch: 1; }
+                // Agent 状态徽标容器
+                Rectangle {
+                    // 徽标高度
+                    height: 24px;
+                    // 圆角半径
+                    border-radius: 5px;
+                    // 边框宽度
+                    border-width: 1px;
+                    // 边框颜色
+                    border-color: #d8d2c4;
+                    // 徽标底色
+                    background: #efece4;
+                    // 徽标内部横向布局
+                    HorizontalLayout {
+                        // 左侧内边距
+                        padding-left: 8px;
+                        // 右侧内边距
+                        padding-right: 8px;
+                        // Agent 状态文字
+                        Text {
+                            // 绑定 Agent 状态摘要
+                            text: agent-summary;
+                            // 等宽字体
+                            font-family: "Consolas";
+                            // 字号
+                            font-size: 9px;
+                            // 文字颜色
+                            color: #5f5a50;
+                            // 垂直居中对齐
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                // 刷新按钮
+                ActionButton { text: "刷新"; clicked => { refresh(); } }
+                // 退出按钮
+                ActionButton { text: "退出"; clicked => { request-exit(); } }
+            }
+        }
+        // 标题栏与主体之间的分隔线
+        Rectangle { height: 1px; background: #ddd8cc; }
+
+        // 主体横向布局：左侧导航 + 右侧内容
+        HorizontalLayout {
+            // 左侧导航栏
+            Rectangle {
+                // 导航栏固定宽度
+                width: 214px;
+                // 导航栏底色
+                background: #f6f4ee;
+                // 导航栏纵向布局
+                VerticalLayout {
+                    // 内边距
+                    padding: 14px;
+                    // 子元素间距
+                    spacing: 5px;
+                    // 版本与构建标记
+                    Text {
+                        // 版本号文本
+                        text: "V0.1.0 · BUILD";
+                        // 等宽字体
+                        font-family: "Consolas";
+                        // 字号
+                        font-size: 9px;
+                        // 字间距
+                        letter-spacing: 1px;
+                        // 弱化文字颜色
+                        color: #9a948a;
+                    }
+                    // 品牌大标题
+                    Text {
+                        // 品牌名
+                        text: "DevKit";
+                        // 大号字号
+                        font-size: 22px;
+                        // 加粗
+                        font-weight: 700;
+                        // 主文字颜色
+                        color: #2a2d36;
+                    }
+                    // 品牌副标语
+                    Text {
+                        // 标语内容
+                        text: "LOCAL-FIRST DEV ENVIRONMENT";
+                        // 等宽字体
+                        font-family: "Consolas";
+                        // 字号
+                        font-size: 8px;
+                        // 弱化文字颜色
+                        color: #9a948a;
+                    }
+                    // 品牌区与导航之间的留白
+                    Rectangle { height: 12px; }
+                    // 「工作区」分组标题
+                    Text {
+                        // 分组名
+                        text: "工作区";
+                        // 等宽字体
+                        font-family: "Consolas";
+                        // 字号
+                        font-size: 9px;
+                        // 字间距
+                        letter-spacing: 1px;
+                        // 次要文字颜色
+                        color: #8b8578;
+                    }
+                    // 导航：Dashboard（第 0 页）
+                    NavEntry { index: "01"; label: "Dashboard"; active: current-page == 0; go() => { navigate(0); } }
+                    // 导航：SDK（第 1 页）
+                    NavEntry { index: "02"; label: "SDK"; active: current-page == 1; go() => { navigate(1); } }
+                    // 导航：Services（第 2 页），右侧显示运行中服务数
+                    NavEntry { index: "03"; label: "Services"; active: current-page == 2; tag: running-text; go() => { navigate(2); } }
+                    // 导航：项目环境（第 8 页）
+                    NavEntry { index: "04"; label: "项目环境"; active: current-page == 8; go() => { navigate(8); } }
+                    // 分组之间的留白
+                    Rectangle { height: 10px; }
+                    // 「系统」分组标题
+                    Text {
+                        // 分组名
+                        text: "系统";
+                        // 等宽字体
+                        font-family: "Consolas";
+                        // 字号
+                        font-size: 9px;
+                        // 字间距
+                        letter-spacing: 1px;
+                        // 次要文字颜色
+                        color: #8b8578;
+                    }
+                    // 导航：Settings（第 4 页）
+                    NavEntry { index: "05"; label: "Settings"; active: current-page == 4; go() => { navigate(4); } }
+                    // 导航：环境变量（第 6 页，作为 Settings 子项）
+                    NavEntry { index: "·"; label: "环境变量"; active: current-page == 6; go() => { navigate(6); } }
+                    // 导航：About（第 5 页）
+                    NavEntry { index: "06"; label: "About"; active: current-page == 5; go() => { navigate(5); } }
+                    // 弹性占位，把底部说明推到导航栏底部
+                    Rectangle { vertical-stretch: 1; }
+                    // 底部分隔线
+                    Rectangle { height: 1px; background: #ddd8cc; }
+                    // 数据库位置说明
+                    Text {
+                        // 数据库路径文本
+                        text: "DB · database/devkit.db";
+                        // 等宽字体
+                        font-family: "Consolas";
+                        // 字号
+                        font-size: 8px;
+                        // 弱化文字颜色
+                        color: #9a948a;
+                    }
+                    // 进程模型说明
+                    Text {
+                        // 进程模型文本
+                        text: "GUI + AGENT · SINGLE USER";
+                        // 等宽字体
+                        font-family: "Consolas";
+                        // 字号
+                        font-size: 8px;
+                        // 弱化文字颜色
+                        color: #9a948a;
+                    }
+                }
+            }
+            // 导航栏与内容区之间的竖分隔线
+            Rectangle { width: 1px; background: #ddd8cc; }
+
+            // 右侧内容区
+            Rectangle {
+                // 内容区底色
+                background: #f6f4ee;
+                // 内容区纵向布局
+                VerticalLayout {
+                    // 内容区内边距
+                    padding: 20px;
+                    // 页面块之间的间距
+                    spacing: 14px;
+
+                    // 路由：Dashboard 页
+                    if current-page == 0 : VerticalLayout {
+                        // 页面内区块间距
+                        spacing: 14px;
+                        // 页面标题区
+                        PageHeader {
+                            // 眉题
+                            kicker: "OVERVIEW";
+                            // 主标题
+                            title: "本机开发环境";
+                            // 页面描述
+                            description: "汇总当前受管服务、运行状态与激活的 SDK 版本。";
+                        }
+                        // 顶部四个统计卡片
+                        HorizontalLayout {
+                            // 卡片间距
+                            spacing: 12px;
+                            // 统计：已登记服务数
+                            StatCard { label: "SERVICES"; value: total-text; note: "已登记服务"; horizontal-stretch: 1; }
+                            // 统计：运行中服务数
+                            StatCard { label: "RUNNING"; value: running-text; note: "运行中"; value-color: #3f6f4f; horizontal-stretch: 1; }
+                            // 统计：异常退出服务数
+                            StatCard { label: "FAILED"; value: failed-text; note: "异常退出"; value-color: #b23a2e; horizontal-stretch: 1; }
+                            // 统计：可切换 SDK 版本数
+                            StatCard { label: "SDK VERSIONS"; value: sdk-count-text; note: "可切换版本"; horizontal-stretch: 1; }
+                        }
+                        // 中部区域：最近事件 + 右侧信息卡
+                        HorizontalLayout {
+                            // 卡片间距
+                            spacing: 12px;
+                            // 最近事件卡片
+                            Card {
+                                // 占据 2 份宽度
+                                horizontal-stretch: 2;
+                                // 卡片内纵向布局
+                                VerticalLayout {
+                                    // 内边距
+                                    padding: 13px;
+                                    // 子元素间距
+                                    spacing: 8px;
+                                    // 卡片标题
+                                    SectionTitle { text: "最近事件"; }
+                                    // 标题下的分隔线
+                                    Rectangle { height: 1px; background: #e4dfd2; }
+                                    // 事件列表
+                                    ListView {
+                                        // 遍历事件数据逐行渲染
+                                        for event in events : Rectangle {
+                                            // 单行高度
+                                            height: 32px;
+                                            // 行内横向布局
+                                            HorizontalLayout {
+                                                // 列间距
+                                                spacing: 10px;
+                                                // 事件时间列
+                                                Text { width: 70px; text: event.time; font-family: "Consolas"; font-size: 9px; color: #9a948a; vertical-alignment: center; }
+                                                // 事件类型列
+                                                Text { width: 160px; text: event.event; font-family: "Consolas"; font-size: 9px; color: #6b6f78; vertical-alignment: center; }
+                                                // 事件消息列，超长省略
+                                                Text { text: event.message; font-size: 10px; color: #3a3d45; vertical-alignment: center; overflow: elide; }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            // 右侧信息卡纵向容器
+                            VerticalLayout {
+                                // 占据 1 份宽度
+                                horizontal-stretch: 1;
+                                // 两张卡片之间的间距
+                                spacing: 12px;
+                                // 当前激活项目卡片
+                                Card {
+                                    // 卡片内纵向布局
+                                    VerticalLayout {
+                                        // 内边距
+                                        padding: 13px;
+                                        // 子元素间距
+                                        spacing: 6px;
+                                        // 小标题
+                                        MonoText { text: "ACTIVE PROJECT"; }
+                                        // 当前项目名称
+                                        Text { text: active-project-text; font-size: 17px; font-weight: 600; color: #2a2d36; }
+                                        // 切换行为说明
+                                        Text { text: "一键切换会重写用户环境变量。"; font-size: 10px; color: #9a948a; wrap: word-wrap; }
+                                        // 跳转到项目环境页
+                                        ActionButton { text: "管理项目环境"; clicked => { navigate(8); } }
+                                    }
+                                }
+                                // 系统信息卡片
+                                Card {
+                                    // 卡片内纵向布局
+                                    VerticalLayout {
+                                        // 内边距
+                                        padding: 13px;
+                                        // 子元素间距
+                                        spacing: 6px;
+                                        // 小标题
+                                        MonoText { text: "SYSTEM"; }
+                                        // 操作系统信息
+                                        Text { text: system-os; font-size: 10px; color: #3a3d45; wrap: word-wrap; }
+                                        // 构建信息
+                                        Text { text: system-app; font-size: 10px; color: #6b6f78; wrap: word-wrap; }
+                                        // 环境变量路径约定说明
+                                        Text { text: "环境变量统一使用 %DevKit_ROOT% 相对路径。"; font-size: 10px; color: #9a948a; wrap: word-wrap; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 路由：SDK 版本页
+                    if current-page == 1 : VerticalLayout {
+                        // 页面内区块间距
+                        spacing: 12px;
+                        // 标题区与操作按钮
+                        HorizontalLayout {
+                            // 页面标题区
+                            PageHeader {
+                                // 眉题
+                                kicker: "TOOLCHAINS";
+                                // 主标题
+                                title: "SDK 版本";
+                                // 页面描述
+                                description: "目录发现与 DevKit.toml 共同决定可用版本，激活后写入环境变量。";
+                                // 占满剩余宽度
+                                horizontal-stretch: 1;
+                            }
+                            // 打开 SDK 目录
+                            ActionButton { text: "打开 SDK 目录"; clicked => { open-directory("sdk"); } }
+                            // 打开 SDK 帮助
+                            ActionButton { text: "帮助"; clicked => { open-help("sdk"); } }
+                        }
+                        // SDK 包表格卡片（P1-13：每 package_id 一行）
+                        Card {
+                            // 纵向占满剩余空间
+                            vertical-stretch: 1;
+                            // 卡片内纵向布局
+                            VerticalLayout {
+                                // 表头行
+                                HorizontalLayout {
+                                    // 左侧内边距
+                                    padding-left: 14px;
+                                    // 右侧内边距
+                                    padding-right: 14px;
+                                    // 上内边距
+                                    padding-top: 9px;
+                                    // 下内边距
+                                    padding-bottom: 9px;
+                                    // 列间距
+                                    spacing: 10px;
+                                    // 表头：包名
+                                    MonoText { width: 180px; text: "PACKAGE"; vertical-alignment: center; }
+                                    // 表头：当前版本
+                                    MonoText { width: 110px; text: "CURRENT"; vertical-alignment: center; }
+                                    // 表头：版本数
+                                    MonoText { width: 90px; text: "VERSIONS"; vertical-alignment: center; }
+                                    // 表头：行内版本选择器
+                                    MonoText { text: "VERSION SELECTOR"; vertical-alignment: center; }
+                                }
+                                // 表头下的分隔线
+                                Rectangle { height: 1px; background: #e4dfd2; }
+                                // SDK 包列表
+                                ListView {
+                                    // 遍历包数据逐行渲染
+                                    for row in sdk-versions : Rectangle {
+                                        // 单行高度
+                                        height: 46px;
+                                        // 行内横向布局
+                                        HorizontalLayout {
+                                            // 左侧内边距
+                                            padding-left: 14px;
+                                            // 右侧内边距
+                                            padding-right: 14px;
+                                            // 列间距
+                                            spacing: 10px;
+                                            // 包名单元格
+                                            Text { width: 180px; text: row.name; font-size: 12px; font-weight: 600; color: #2a2d36; vertical-alignment: center; overflow: elide; }
+                                            // 当前版本号
+                                            Text { width: 110px; text: row.current-version; font-family: "Consolas"; font-size: 11px; color: #5f5a50; vertical-alignment: center; }
+                                            // 版本数量
+                                            Text { width: 90px; text: row.version-count; font-family: "Consolas"; font-size: 10px; color: #9a948a; vertical-alignment: center; }
+                                            // 行内版本选择器（P1-13）
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                for v in row.versions : ActionButton {
+                                                    // 当前版本加标记
+                                                    text: v.current ? "● " + v.version : v.version;
+                                                    // 当前版本禁用
+                                                    enabled: !v.current;
+                                                    // 点击激活对应版本
+                                                    clicked => { activate-sdk-version(row.package-id, v.id); }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 路由：Services 页
+                    if current-page == 2 : VerticalLayout {
+                        // 页面内区块间距
+                        spacing: 12px;
+                        // 标题区与操作按钮
+                        HorizontalLayout {
+                            // 页面标题区
+                            PageHeader {
+                                // 眉题
+                                kicker: "RUNTIME";
+                                // 主标题
+                                title: "常用服务";
+                                // 页面描述
+                                description: "受管服务的运行状态与端口健康检查结果。";
+                                // 占满剩余宽度
+                                horizontal-stretch: 1;
+                            }
+                            // 批量启动全部
+                            ActionButton { text: "全部启动"; clicked => { start-all-services(); } }
+                            // 批量停止全部
+                            ActionButton { text: "全部停止"; clicked => { stop-all-services(); } }
+                            // 批量重启全部
+                            ActionButton { text: "全部重启"; clicked => { restart-all-services(); } }
+                            // 打开服务目录
+                            ActionButton { text: "打开服务目录"; clicked => { open-directory("service"); } }
+                        }
+                        // 服务表格卡片
+                        Card {
+                            // 纵向占满剩余空间
+                            vertical-stretch: 1;
+                            // 卡片内纵向布局
+                            VerticalLayout {
+                                // 表头行
+                                HorizontalLayout {
+                                    // 左侧内边距
+                                    padding-left: 14px;
+                                    // 右侧内边距
+                                    padding-right: 14px;
+                                    // 上内边距
+                                    padding-top: 8px;
+                                    // 下内边距
+                                    padding-bottom: 8px;
+                                    // 列间距
+                                    spacing: 8px;
+                                    // 表头：服务名
+                                    MonoText { width: 150px; text: "SERVICE"; vertical-alignment: center; }
+                                    // 表头：版本
+                                    MonoText { width: 84px; text: "VERSION"; vertical-alignment: center; }
+                                    // 表头：状态
+                                    MonoText { width: 90px; text: "STATE"; vertical-alignment: center; }
+                                    // 表头：健康检查
+                                    MonoText { width: 70px; text: "HEALTH"; vertical-alignment: center; }
+                                    // 表头：进程号
+                                    MonoText { width: 56px; text: "PID"; vertical-alignment: center; }
+                                    // 表头：操作
+                                    MonoText { text: "ACTIONS"; vertical-alignment: center; }
+                                }
+                                // 表头下的分隔线
+                                Rectangle { height: 1px; background: #e4dfd2; }
+                                // 服务列表
+                                ListView {
+                                    // 遍历服务数据逐行渲染
+                                    for service in services : Rectangle {
+                                        // 单行高度
+                                        height: 44px;
+                                        // 行内横向布局
+                                        HorizontalLayout {
+                                            // 左侧内边距
+                                            padding-left: 14px;
+                                            // 右侧内边距
+                                            padding-right: 14px;
+                                            // 列间距
+                                            spacing: 8px;
+                                            // 服务名单元格
+                                            Text { width: 150px; text: service.name; font-size: 12px; font-weight: 600; color: #2a2d36; vertical-alignment: center; overflow: elide; }
+                                            // 版本号单元格 + 行内版本选择器（P1-13）
+                                            HorizontalLayout {
+                                                width: 130px;
+                                                spacing: 4px;
+                                                vertical-stretch: 0;
+                                                // 当前版本文本
+                                                Text { text: service.version; font-family: "Consolas"; font-size: 9px; color: #5f5a50; vertical-alignment: center; }
+                                                // 行内版本按钮
+                                                for v in service.versions : ActionButton {
+                                                    text: v.version;
+                                                    enabled: !v.current;
+                                                    clicked => { switch-service-version(service.id, v.id); }
+                                                }
+                                            }
+                                            // 状态徽标容器
+                                            Rectangle {
+                                                // 状态列宽度
+                                                width: 90px;
+                                                // 徽标垂直居中
+                                                VerticalLayout {
+                                                    // 垂直居中
+                                                    alignment: center;
+                                                    // 状态徽标
+                                                    Badge {
+                                                        // 绑定状态文本
+                                                        text: service.state;
+                                                        // 运行中绿色、失败红色、其它黄色
+                                                        tone: service.state == "Running" ? 0 : service.state == "Failed" ? 2 : 1;
+                                                    }
+                                                }
+                                            }
+                                            // 健康检查结果单元格
+                                            Text { width: 70px; text: service.health; font-family: "Consolas"; font-size: 9px; color: #6b6f78; vertical-alignment: center; }
+                                            // PID 单元格
+                                            Text { width: 56px; text: service.pid; font-family: "Consolas"; font-size: 9px; color: #9a948a; vertical-alignment: center; }
+                                            // 启动按钮，运行中禁用
+                                            ActionButton { text: "启动"; enabled: service.state != "Running"; clicked => { start-service(service.id); } }
+                                            // 停止按钮，未运行时禁用
+                                            ActionButton { text: "停止"; enabled: service.state == "Running"; clicked => { stop-service(service.id); } }
+                                            // 重启按钮
+                                            ActionButton { text: "重启"; clicked => { restart-service(service.id); } }
+                                            // 重载配置按钮
+                                            ActionButton { text: "重载"; clicked => { reload-service(service.id); } }
+                                            // 强制终止按钮
+                                            ActionButton { text: "强制"; clicked => { force-service(service.id); } }
+                                            // 查看输出/事件
+                                            ActionButton { text: "输出"; clicked => { show-service-output(service.id); } }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        // 服务版本切换卡片
+                        Card {
+                            // 卡片固定高度
+                            height: 176px;
+                            // 卡片内纵向布局
+                            VerticalLayout {
+                                // 左侧内边距
+                                padding-left: 14px;
+                                // 右侧内边距
+                                padding-right: 14px;
+                                // 上内边距
+                                padding-top: 10px;
+                                // 子元素间距
+                                spacing: 6px;
+                                // 卡片标题
+                                SectionTitle { text: "版本切换"; }
+                                // 服务版本列表
+                                ListView {
+                                    // 遍历服务版本数据逐行渲染
+                                    for row in service-versions : Rectangle {
+                                        // 单行高度
+                                        height: 34px;
+                                        // 行内横向布局
+                                        HorizontalLayout {
+                                            // 列间距
+                                            spacing: 10px;
+                                            // 服务名单元格
+                                            Text { width: 150px; text: row.service-name; font-size: 11px; color: #2a2d36; vertical-alignment: center; }
+                                            // 版本号单元格
+                                            Text { width: 90px; text: row.version; font-family: "Consolas"; font-size: 10px; color: #5f5a50; vertical-alignment: center; }
+                                            // 当前版本显示 CURRENT 徽标
+                                            if row.current : VerticalLayout { alignment: center; Badge { text: "CURRENT"; tone: 0; } }
+                                            // 非当前版本显示切换按钮
+                                            if !row.current : ActionButton { text: "切换"; clicked => { switch-service-version(row.service-id, row.version-id); } }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 路由：项目环境页
+                    if current-page == 8 : VerticalLayout {
+                        // 页面内区块间距
+                        spacing: 12px;
+                        // 标题区与操作按钮
+                        HorizontalLayout {
+                            // 页面标题区
+                            PageHeader {
+                                // 眉题
+                                kicker: "PROJECTS";
+                                // 主标题
+                                title: "项目环境配置";
+                                // 页面描述
+                                description: "为不同项目保存 SDK 与服务组合，一键切换用户环境变量。";
+                                // 占满剩余宽度
+                                horizontal-stretch: 1;
+                            }
+                            // 打开项目配置目录
+                            ActionButton { text: "打开配置目录"; clicked => { open-project-config(); } }
+                            // 刷新项目数据
+                            ActionButton { text: "刷新"; clicked => { refresh(); } }
+                        }
+                        // 项目列表卡片
+                        Card {
+                            // 纵向占满剩余空间
+                            vertical-stretch: 1;
+                            // 卡片内纵向布局
+                            VerticalLayout {
+                                // 表头行
+                                HorizontalLayout {
+                                    // 左侧内边距
+                                    padding-left: 14px;
+                                    // 右侧内边距
+                                    padding-right: 14px;
+                                    // 上内边距
+                                    padding-top: 8px;
+                                    // 下内边距
+                                    padding-bottom: 8px;
+                                    // 列间距
+                                    spacing: 10px;
+                                    // 表头：项目
+                                    MonoText { width: 160px; text: "PROJECT"; vertical-alignment: center; }
+                                    // 表头：描述
+                                    MonoText { text: "DESCRIPTION"; vertical-alignment: center; }
+                                    // 表头：内容摘要
+                                    MonoText { width: 150px; text: "CONTENT"; vertical-alignment: center; }
+                                    // 表头：状态
+                                    MonoText { width: 92px; text: "STATE"; vertical-alignment: center; }
+                                }
+                                // 表头下的分隔线
+                                Rectangle { height: 1px; background: #e4dfd2; }
+                                // 项目列表
+                                ListView {
+                                    // 遍历项目数据逐行渲染
+                                    for project in projects : Rectangle {
+                                        // 单行高度
+                                        height: 50px;
+                                        // 行内横向布局
+                                        HorizontalLayout {
+                                            // 左侧内边距
+                                            padding-left: 14px;
+                                            // 右侧内边距
+                                            padding-right: 14px;
+                                            // 列间距
+                                            spacing: 10px;
+                                            // 项目名单元格
+                                            Text { width: 160px; text: project.name; font-size: 12px; font-weight: 600; color: #2a2d36; vertical-alignment: center; overflow: elide; }
+                                            // 项目描述单元格
+                                            Text { text: project.description; font-size: 11px; color: #6b6f78; vertical-alignment: center; overflow: elide; }
+                                            // 环境内容摘要单元格
+                                            Text { width: 150px; text: project.detail; font-family: "Consolas"; font-size: 9px; color: #9a948a; vertical-alignment: center; }
+                                            // 项目状态徽标容器
+                                            Rectangle {
+                                                // 状态列宽度
+                                                width: 92px;
+                                                // 徽标垂直居中
+                                                VerticalLayout { alignment: center; Badge { text: project.status; tone: project.active ? 0 : 1; } }
+                                            }
+                                            // 切换按钮，已激活时禁用
+                                            ActionButton {
+                                                // 已激活显示「已激活」，否则显示「切换」
+                                                text: project.active ? "已激活" : "切换";
+                                                // 当前项目不可再切换
+                                                enabled: !project.active;
+                                                // 点击后请求切换项目
+                                                clicked => { switch-project(project.id); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        // 配置文件说明卡片
+                        Card {
+                            // 卡片内纵向布局
+                            VerticalLayout {
+                                // 内边距
+                                padding: 13px;
+                                // 子元素间距
+                                spacing: 6px;
+                                // 卡片标题
+                                SectionTitle { text: "配置文件"; }
+                                // 配置文件路径
+                                MonoText { text: project-config-path; }
+                                // 配置编辑与生效规则说明
+                                Text {
+                                    // 说明文本
+                                    text: "编辑 config/projects.json 后点击刷新。变量与 PATH 使用相对 repositories 的路径，会自动转换为 %DevKit_ROOT% 前缀；切换时只保留目标项目的变量，并重建 DevKit 管理的 PATH 条目。";
+                                    // 字号
+                                    font-size: 10px;
+                                    // 次要文字颜色
+                                    color: #7a7365;
+                                    // 自动换行
+                                    wrap: word-wrap;
+                                }
+                                // 配置示例容器
+                                Rectangle {
+                                    // 示例底色
+                                    background: #f1ede3;
+                                    // 圆角半径
+                                    border-radius: 6px;
+                                    // 示例内纵向布局
+                                    VerticalLayout {
+                                        // 内边距
+                                        padding: 8px;
+                                        // 配置示例文本
+                                        Text {
+                                            // 示例 JSON 内容（SDK + Service 双类别，P1-14）
+                                            text: "{\n  \"active\": \"backend\",\n  \"projects\": [{\n    \"id\": \"backend\", \"name\": \"backend-payments\",\n    \"variables\": { \"JAVA_HOME\": \"sdk/openjdk/17\", \"NGINX_HOME\": \"services/nginx/1.28.0\" },\n    \"path\": [\"sdk/openjdk/17/bin\", \"services/nginx/1.28.0/sbin\"]\n  }]\n}\n路径须以 sdk/ 或 services/ 开头";
+                                            // 等宽字体
+                                            font-family: "Consolas";
+                                            // 字号
+                                            font-size: 9px;
+                                            // 文字颜色
+                                            color: #5f5a50;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 路由：Settings 页
+                    if current-page == 4 : VerticalLayout {
+                        // 页面内区块间距
+                        spacing: 12px;
+                        // 页面标题区
+                        PageHeader {
+                            // 眉题
+                            kicker: "SYSTEM";
+                            // 主标题
+                            title: "Settings";
+                            // 页面描述
+                            description: "环境变量是 Settings 的子项，从左侧导航进入独立页面。";
+                        }
+                        // 环境变量入口卡片
+                        Card {
+                            // 卡片内纵向布局
+                            VerticalLayout {
+                                // 内边距
+                                padding: 14px;
+                                // 子元素间距
+                                spacing: 8px;
+                                // 卡片标题
+                                SectionTitle { text: "环境变量"; }
+                                // 功能说明
+                                Text {
+                                    // 说明文本
+                                    text: "当前激活 SDK 与服务的变量清单，可一次性写入当前用户环境。";
+                                    // 字号
+                                    font-size: 11px;
+                                    // 次要文字颜色
+                                    color: #6b6f78;
+                                    // 自动换行
+                                    wrap: word-wrap;
+                                }
+                                // 跳转到环境变量页
+                                ActionButton { text: "打开环境变量"; clicked => { navigate(6); } }
+                            }
+                        }
+                        // 数据与日志说明卡片
+                        Card {
+                            // 卡片内纵向布局
+                            VerticalLayout {
+                                // 内边距
+                                padding: 14px;
+                                // 子元素间距
+                                spacing: 6px;
+                                // 卡片标题
+                                SectionTitle { text: "数据与日志"; }
+                                // 数据库位置
+                                MonoText { text: "DATABASE · database/devkit.db"; }
+                                // 应用日志位置
+                                MonoText { text: "LOGS · logs/application/YYYY-MM-DD.log"; }
+                                // 环境变量备份位置
+                                MonoText { text: "ENV BACKUP · logs/application/user-env-backup.json"; }
+                            }
+                        }
+                    }
+
+                    // 路由：环境变量页
+                    if current-page == 6 : VerticalLayout {
+                        // 页面内区块间距
+                        spacing: 12px;
+                        // 标题区与写入按钮
+                        HorizontalLayout {
+                            // 页面标题区
+                            PageHeader {
+                                // 眉题
+                                kicker: "SETTINGS / ENV";
+                                // 主标题
+                                title: "环境变量";
+                                // 页面描述
+                                description: "当前激活 SDK 版本与服务目录对应的用户环境变量。";
+                                // 占满剩余宽度
+                                horizontal-stretch: 1;
+                            }
+                            // 一键写入用户环境变量（主要按钮）
+                            ActionButton { text: "添加到用户环境变量"; primary: true; clicked => { apply-environment(); } }
+                        }
+                        // 写入结果提示文本
+                        Text {
+                            // 绑定状态提示
+                            text: environment-status;
+                            // 字号
+                            font-size: 10px;
+                            // 错误提示色
+                            color: #b23a2e;
+                            // 自动换行
+                            wrap: word-wrap;
+                        }
+                        // 环境变量表格卡片
+                        Card {
+                            // 纵向占满剩余空间
+                            vertical-stretch: 1;
+                            // 卡片内纵向布局
+                            VerticalLayout {
+                                // 表头行
+                                HorizontalLayout {
+                                    // 左侧内边距
+                                    padding-left: 14px;
+                                    // 右侧内边距
+                                    padding-right: 14px;
+                                    // 上内边距
+                                    padding-top: 8px;
+                                    // 下内边距
+                                    padding-bottom: 8px;
+                                    // 列间距
+                                    spacing: 10px;
+                                    // 表头：变量名
+                                    MonoText { width: 150px; text: "NAME"; vertical-alignment: center; }
+                                    // 表头：变量值
+                                    MonoText { text: "VALUE"; vertical-alignment: center; }
+                                    // 表头：用户环境状态
+                                    MonoText { width: 80px; text: "USER ENV"; vertical-alignment: center; }
+                                    // 表头：单条操作
+                                    MonoText { width: 110px; text: "ACTION"; vertical-alignment: center; }
+                                }
+                                // 表头下的分隔线
+                                Rectangle { height: 1px; background: #e4dfd2; }
+                                // 环境变量列表
+                                ListView {
+                                    // 遍历环境变量数据逐行渲染
+                                    for row in environment-vars : Rectangle {
+                                        // 单行高度
+                                        height: 40px;
+                                        // 行内横向布局
+                                        HorizontalLayout {
+                                            // 左侧内边距
+                                            padding-left: 14px;
+                                            // 右侧内边距
+                                            padding-right: 14px;
+                                            // 列间距
+                                            spacing: 10px;
+                                            // 变量名单元格
+                                            Text { width: 150px; text: row.name; font-family: "Consolas"; font-size: 11px; font-weight: 600; color: #2a2d36; vertical-alignment: center; }
+                                            // 变量值单元格，超长省略
+                                            Text { text: row.value; font-family: "Consolas"; font-size: 10px; color: #5f5a50; vertical-alignment: center; overflow: elide; }
+                                            // 写入状态徽标容器
+                                            Rectangle {
+                                                // 状态列宽度
+                                                width: 80px;
+                                                // 徽标垂直居中；已加入为绿色，否则黄色
+                                                VerticalLayout { alignment: center; Badge { text: row.applied; tone: row.applied == "已加入" ? 0 : 1; } }
+                                            }
+                                            // 单条加入 / 移除操作列
+                                            Rectangle {
+                                                // 操作列宽度
+                                                width: 110px;
+                                                // 两个小按钮居中排列
+                                                HorizontalLayout {
+                                                    // 垂直居中
+                                                    alignment: center;
+                                                    // 按钮间距
+                                                    spacing: 6px;
+                                                    // 加入当前这一条环境变量
+                                                    MiniButton { text: "加入"; clicked => { apply-env-entry(row.name, row.value); } }
+                                                    // 移除当前这一条环境变量
+                                                    MiniButton { text: "移除"; danger: true; clicked => { remove-env-entry(row.name, row.value); } }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        // 写入范围与备份说明
+                        Text {
+                            // 说明文本
+                            text: "写入范围：当前用户；新开的终端生效。DevKit_ROOT 指向解压目录下的 repositories 层，路径统一写成 %DevKit_ROOT%\\...。写入前会备份到 logs/application/user-env-backup.json。";
+                            // 字号
+                            font-size: 10px;
+                            // 弱化文字颜色
+                            color: #9a948a;
+                        }
+                    }
+
+                    // 路由：About 页
+                    if current-page == 5 : VerticalLayout {
+                        // 页面内区块间距
+                        spacing: 10px;
+                        // 页面大标题
+                        Text { text: "About"; font-size: 23px; font-weight: 700; color: #2a2d36; }
+                        // 副标题
+                        Text { text: "DevKit 桌面版"; color: #3a3d45; font-size: 11px; }
+                        // 可滚动内容区
+                        ScrollView {
+                            // 滚动内容纵向布局
+                            VerticalLayout {
+                                // 卡片之间的间距
+                                spacing: 10px;
+                                // 系统信息卡片
+                                Card {
+                                    // 卡片内纵向布局
+                                    VerticalLayout {
+                                        // 内边距
+                                        padding: 13px;
+                                        // 行间距
+                                        spacing: 7px;
+                                        // 系统信息行
+                                        HorizontalLayout { spacing: 10px; MonoText { width: 96px; text: "SYSTEM"; } Text { text: system-os; font-size: 11px; color: #3a3d45; wrap: word-wrap; } }
+                                        // 构建信息行
+                                        HorizontalLayout { spacing: 10px; MonoText { width: 96px; text: "BUILD"; } Text { text: system-app; font-size: 11px; color: #3a3d45; wrap: word-wrap; } }
+                                        // Agent 版本行
+                                        HorizontalLayout { spacing: 10px; MonoText { width: 96px; text: "AGENT"; } Text { text: system-agent; font-size: 11px; color: #3a3d45; } }
+                                        // Agent 目录行，超长省略
+                                        HorizontalLayout { spacing: 10px; MonoText { width: 96px; text: "AGENT DIR"; } Text { text: system-root; font-size: 10px; color: #6b6f78; overflow: elide; } }
+                                    }
+                                }
+                                // 项目目标卡片
+                                Card {
+                                    // 卡片内纵向布局
+                                    VerticalLayout {
+                                        // 内边距
+                                        padding: 13px;
+                                        // 子元素间距
+                                        spacing: 6px;
+                                        // 卡片标题
+                                        SectionTitle { text: "项目目标"; }
+                                        // 正文内容
+                                        Text { text: about-goals; font-size: 11px; color: #4b4e57; wrap: word-wrap; }
+                                    }
+                                }
+                                // 开源组件与授权卡片
+                                Card {
+                                    // 卡片内纵向布局
+                                    VerticalLayout {
+                                        // 内边距
+                                        padding: 13px;
+                                        // 子元素间距
+                                        spacing: 6px;
+                                        // 卡片标题
+                                        SectionTitle { text: "开源组件与授权"; }
+                                        // 正文内容（等宽字体）
+                                        Text { text: about-components; font-family: "Consolas"; font-size: 10px; color: #4b4e57; wrap: word-wrap; }
+                                    }
+                                }
+                                // 更新日志卡片
+                                Card {
+                                    // 卡片内纵向布局
+                                    VerticalLayout {
+                                        // 内边距
+                                        padding: 13px;
+                                        // 子元素间距
+                                        spacing: 6px;
+                                        // 卡片标题
+                                        SectionTitle { text: "更新日志"; }
+                                        // 正文内容
+                                        Text { text: about-changelog; font-size: 10px; color: #4b4e57; wrap: word-wrap; }
+                                    }
+                                }
+                                // 架构说明脚注
+                                Text { text: "GUI 与 Agent 分离，数据全部经本地 IPC 获取。"; font-size: 10px; color: #9a948a; }
+                            }
+                        }
+                    }
+
+                    // 路由：帮助文档预览页
+                    if current-page == 7 : VerticalLayout {
+                        // 页面内区块间距
+                        spacing: 10px;
+                        // 顶部工具条
+                        HorizontalLayout {
+                            // 工具条元素间距
+                            spacing: 10px;
+                            // 返回上一页
+                            ActionButton { text: "返回"; clicked => { navigate(help-back-page); } }
+                            // 帮助标题
+                            Text { text: help-title; font-size: 17px; font-weight: 700; color: #2a2d36; vertical-alignment: center; }
+                            // 弹性占位，把右侧标记推到最右
+                            Rectangle { horizontal-stretch: 1; }
+                            // 右侧预览模式标记
+                            MonoText { text: "MARKDOWN PREVIEW"; vertical-alignment: center; }
+                        }
+                        // 帮助内容卡片
+                        Card {
+                            // 纵向占满剩余空间
+                            vertical-stretch: 1;
+                            // 内容可滚动
+                            ScrollView {
+                                // 滚动内容纵向布局
+                                VerticalLayout {
+                                    // 内边距
+                                    padding: 16px;
+                                    // 块间距
+                                    spacing: 2px;
+                                    // 遍历帮助块逐个渲染
+                                    for block in help-blocks : Rectangle {
+                                        // 代码块使用底色，正文透明
+                                        background: block.mono ? #f1ede3 : transparent;
+                                        // 圆角半径
+                                        border-radius: 5px;
+                                        // 块内纵向布局
+                                        VerticalLayout {
+                                            // 代码块才有左内边距
+                                            padding-left: block.mono ? 10px : 0px;
+                                            // 代码块才有右内边距
+                                            padding-right: block.mono ? 10px : 0px;
+                                            // 代码块才有上内边距
+                                            padding-top: block.mono ? 6px : 1px;
+                                            // 代码块才有下内边距
+                                            padding-bottom: block.mono ? 6px : 1px;
+                                            // 块文本
+                                            Text {
+                                                // 占满可用宽度
+                                                width: 100%;
+                                                // 绑定块文本
+                                                text: block.text;
+                                                // 自动换行
+                                                wrap: word-wrap;
+                                                // 按标题层级选择字号，正文 12px
+                                                font-size: block.level == 1 ? 19px : block.level == 2 ? 16px : block.level == 3 ? 14px : 12px;
+                                                // 标题加粗，正文常规
+                                                font-weight: block.level > 0 ? 700 : 400;
+                                                // 代码块用等宽字体，正文用中文字体
+                                                font-family: block.mono ? "Consolas" : "Microsoft YaHei UI";
+                                                // 按标题/代码块选择文字颜色
+                                                color: block.level > 0 ? #2a2d36 : block.mono ? #4b4e57 : #4b4e57;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 浮层：服务输出查看对话框
+    if output-dialog-visible : Rectangle {
+        // 半透明遮罩底色
+        background: #2a2d3655;
+        // 遮罩内纵向布局，用于垂直居中对话框
+        VerticalLayout {
+            // 垂直居中
+            alignment: center;
+            // 对话框主体
+            Rectangle {
+                // 对话框宽度
+                width: 640px;
+                // 对话框底色
+                background: #fbfaf6;
+                // 圆角半径
+                border-radius: 10px;
+                // 边框宽度
+                border-width: 1px;
+                // 边框颜色
+                border-color: #d8d2c4;
+                // 对话框内纵向布局
+                VerticalLayout {
+                    // 内边距
+                    padding: 16px;
+                    // 子元素间距
+                    spacing: 8px;
+                    // 标题行
+                    HorizontalLayout {
+                        // 标题文本
+                        Text { text: output-title; font-size: 14px; font-weight: 700; color: #2a2d36; horizontal-stretch: 1; vertical-alignment: center; }
+                        // 关闭按钮
+                        ActionButton { text: "关闭"; clicked => { close-output(); } }
+                    }
+                    // 输出正文容器
+                    Rectangle {
+                        // 高度
+                        height: 320px;
+                        // 底色
+                        background: #f0eee6;
+                        // 圆角
+                        border-radius: 6px;
+                        // 可滚动文本
+                        ScrollView {
+                            // 输出文本（对话框固定 640px 宽，内容宽 588px 避免 word-wrap 坍缩/绑定循环）
+                            Text {
+                                text: output-body;
+                                font-family: "Consolas";
+                                font-size: 10px;
+                                color: #2a2d36;
+                                wrap: word-wrap;
+                                width: 588px;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 浮层：退出确认对话框（仅在 exit-dialog-visible 时渲染）
+    if exit-dialog-visible : Rectangle {
+        // 半透明遮罩底色
+        background: #2a2d3655;
+        // 遮罩内纵向布局，用于垂直居中对话框
+        VerticalLayout {
+            // 垂直居中
+            alignment: center;
+            // 对话框主体
+            Rectangle {
+                // 对话框宽度
+                width: 440px;
+                // 对话框底色
+                background: #fbfaf6;
+                // 圆角半径
+                border-radius: 10px;
+                // 边框宽度
+                border-width: 1px;
+                // 边框颜色
+                border-color: #d8d2c4;
+                // 对话框内纵向布局
+                VerticalLayout {
+                    // 内边距
+                    padding: 18px;
+                    // 子元素间距
+                    spacing: 10px;
+                    // 对话框标题
+                    Text { text: "退出 DevKit？"; font-size: 16px; font-weight: 700; color: #2a2d36; }
+                    // 退出行为说明
+                    Text {
+                        // 说明文本
+                        text: "可选择收进托盘、退出界面但保留服务运行，或退出并停止全部服务（FR-009）。";
+                        // 字号
+                        font-size: 11px;
+                        // 次要文字颜色
+                        color: #6b6f78;
+                        // 自动换行
+                        wrap: word-wrap;
+                    }
+                    // 退出失败等提示信息
+                    Text {
+                        // 绑定提示文本
+                        text: exit-message;
+                        // 字号
+                        font-size: 10px;
+                        // 错误提示色
+                        color: #b23a2e;
+                        // 自动换行
+                        wrap: word-wrap;
+                        // 仅在存在提示信息时显示
+                        visible: exit-message != "";
+                    }
+                    // 对话框底部按钮行：三选项（B5）
+                    HorizontalLayout {
+                        // 按钮间距
+                        spacing: 8px;
+                        // 最小化托盘（不退出）
+                        ActionButton { text: "最小化托盘"; enabled: !exit-busy; clicked => { confirm-exit(0); } }
+                        // 退出并保留服务（默认，FR-009）
+                        ActionButton { text: exit-busy ? "正在退出…" : "退出并保留服务"; primary: true; enabled: !exit-busy; clicked => { confirm-exit(1); } }
+                        // 退出并停止全部
+                        ActionButton { text: "退出并停止全部"; enabled: !exit-busy; clicked => { confirm-exit(2); } }
+                        // 强制停止并退出，按需显示
+                        if force-visible : ActionButton { text: "强制停止并退出"; primary: true; clicked => { confirm-force-exit(); } }
+                    }
+                    // 取消入口
+                    HorizontalLayout {
+                        // 弹性占位
+                        Rectangle { horizontal-stretch: 1; }
+                        // 取消退出按钮
+                        ActionButton { text: "取消"; enabled: !exit-busy; clicked => { cancel-exit(); } }
+                    }
+                }
+            }
+        }
+    }
+
+    // 浮层：右下角 Toast 提示（仅在 toast-visible 时渲染）
+    if toast-visible : Rectangle {
+        // 距窗口右侧的偏移
+        x: root.width - 380px;
+        // 距窗口底部的偏移
+        y: root.height - 90px;
+        // Toast 宽度
+        width: 360px;
+        // Toast 高度
+        height: 62px;
+        // Toast 底色
+        background: #2a2d36;
+        // 圆角半径
+        border-radius: 7px;
+        // Toast 内纵向布局
+        VerticalLayout {
+            // 内边距
+            padding: 10px;
+            // 小标题
+            Text { text: "DEVKIT"; font-family: "Consolas"; font-size: 8px; color: #a8adb8; }
+            // 提示正文
+            Text { text: toast-text; font-size: 10px; color: #f6f4ee; wrap: word-wrap; }
+        }
+    }
+
+    // 响应窗口关闭请求
+    close-requested() => {
+        // 返回 true 允许窗口关闭，实际退出流程由上层回调处理
+        return true;
+    }
+}

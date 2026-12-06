@@ -1,0 +1,31 @@
+# =============================================================================
+# dev-kit-agent-app：DevKit Agent 可执行包
+# 包名与产物名不同：包名带 -app 后缀，产物固定为 dev-kit-agent。
+# =============================================================================
+
+# 包元数据
+[package]
+# 包名（与产物名区分，避免与库 crate 冲突）
+name = "dev-kit-agent-app"
+# 版本继承工作区
+version.workspace = true
+# edition 继承工作区
+edition.workspace = true
+# 最低 Rust 版本继承工作区
+rust-version.workspace = true
+# 包用途说明
+description = "DevKit Agent 可执行入口，产物名为 dev-kit-agent"
+# 不发布到 crates.io
+publish = false
+
+# 显式声明可执行产物
+[[bin]]
+# 产物文件名
+name = "dev-kit-agent"
+# 入口源文件路径
+path = "src/main.rs"
+
+# 运行期依赖
+[dependencies]
+# Agent 层：提供 bootstrap 与服务监督能力
+dev-kit-agent = { workspace = true }

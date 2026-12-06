@@ -1,0 +1,44 @@
+# =============================================================================
+# dev-kit-gui：DevKit 界面层
+# 基于 Slint 构建窗口与组件，Rust 侧提供 ViewModel 与系统托盘。
+# =============================================================================
+
+# 包元数据
+[package]
+# crate 名称
+name = "dev-kit-gui"
+# 版本继承工作区
+version.workspace = true
+# edition 继承工作区
+edition.workspace = true
+# 最低 Rust 版本继承工作区
+rust-version.workspace = true
+# 包用途说明
+description = "DevKit 界面层：Slint + ViewModel + 系统托盘"
+# 不发布到 crates.io
+publish = false
+
+# 运行期依赖
+[dependencies]
+# 核心层：领域模型与 IPC 客户端
+dev-kit-core = { workspace = true }
+# 序列化/反序列化框架
+serde = { workspace = true }
+# JSON 序列化（IPC 报文）
+serde_json = { workspace = true }
+# UUID 生成
+uuid = { workspace = true }
+# Slint 界面运行时（版本需与 build 依赖一致）
+slint = "1.19.1"
+
+# Windows 平台专用依赖（托盘与通知）
+[target.'cfg(windows)'.dependencies]
+# 系统托盘图标支持
+tray-icon = "0.19"
+# 桌面通知支持
+notify-rust = "4"
+
+# 构建期依赖
+[build-dependencies]
+# Slint 编译器，将 .slint 文件编译为 Rust 代码（版本需与运行时一致）
+slint-build = "1.19.1"

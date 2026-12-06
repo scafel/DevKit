@@ -1,0 +1,43 @@
+# =============================================================================
+# dev-kit-agent：DevKit Agent 层
+# 负责单实例、服务监督、状态机与 IPC server；按平台引入系统 API。
+# =============================================================================
+
+# 包元数据
+[package]
+# crate 名称
+name = "dev-kit-agent"
+# 版本继承工作区
+version.workspace = true
+# edition 继承工作区
+edition.workspace = true
+# 最低 Rust 版本继承工作区
+rust-version.workspace = true
+# 包用途说明
+description = "DevKit Agent 层：单实例、服务监督、状态机与 IPC server"
+# 不发布到 crates.io
+publish = false
+
+# 运行期依赖
+[dependencies]
+# 核心层：领域模型、存储与 IPC 协议
+dev-kit-core = { workspace = true }
+# 序列化/反序列化框架
+serde = { workspace = true }
+# JSON 序列化（IPC 报文）
+serde_json = { workspace = true }
+# 异步运行时
+tokio = { workspace = true }
+
+# Windows 平台专用依赖
+[target.'cfg(windows)'.dependencies]
+# Windows API 绑定（进程、Job 对象、控制台等）
+windows-sys = { workspace = true }
+
+# Unix 平台专用依赖
+[target.'cfg(unix)'.dependencies]
+# Unix 系统调用绑定（进程与信号）
+libc = { workspace = true }
+
+# 开发/测试依赖（当前为空）
+[dev-dependencies]

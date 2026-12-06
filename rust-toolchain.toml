@@ -1,0 +1,5 @@
+[toolchain]
+# I-07：固定工具链版本，不使用 stable 漂移。
+channel = "1.100.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

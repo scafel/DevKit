@@ -1,0 +1,10 @@
+/target
+/packaging
+/doc
+/ci
+/.trae
+/.screenshots
+/.git
+/.workbuddy
+/.idea
+/dist
