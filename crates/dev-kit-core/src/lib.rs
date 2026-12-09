@@ -27,3 +27,5 @@ pub mod manifest;
 pub mod modules;
 // 跨平台适配。
 pub mod platform;
+// 版本号自然比较。
+pub mod version;

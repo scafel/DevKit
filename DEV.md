@@ -25,27 +25,33 @@ GUI (dev-kit-gui, Slint)  ──NDJSON IPC──▶  Agent (dev-kit-agent)  ─�
 - **仓库布局**：`<repo>/sdk/<id>/<version>/`、`<repo>/services/<id>/<version>/`；目录名=package.id；Manifest = `DevKit.toml`（回退 `dev-kit.toml`，缺失自动生成且不覆盖已有）。
 - **版本语义**：单激活——同包至多一个 `installed`，其余 `available`；SDK 切换走 `package.activate_version`，服务切换走 `service.switch_version`（须 Stopped）。
 - **服务状态机**：7 态（Stopped/Starting/Running/Reloading/Stopping/Failed/Unknown），非法迁移拒绝；停止=一次优雅信号+30s 宽限，超时保持 Stopping **不自动强杀**（强杀须 force_exit）；状态+事件同事务。
-- **身份核验**：启动时持久化进程身份（创建时间+映像路径+进程组/Job），信号/终止前核验，身份不明拒绝操作（防 PID 复用误杀）——**当前未实现，P0**。
-- **IPC**：NDJSON，`request_id` 关联；32 方法（system/repository/package/service/environment/project）；事件订阅用 `sequence` 游标。
-- **环境**：全局批量写入仅 SDK 条目（服务 bin 须逐条确认）；PATH 去重、只删托管条目、写前备份。项目环境（`config/projects.json`）**可含 SDK+Service**，切换只保留目标项目条目。
+- **身份核验**：启动时持久化进程身份（创建时间+映像路径+进程组/Job），信号/终止前核验，身份不明拒绝操作（防 PID 复用误杀）——已实现（P0-1，2026-12-03）。
+- **版本排序**：语义版本自然比较统一走 `core::version::compare`（`1.10.0 > 1.9.0`），catalog 与扫描共用。
+- **IPC**：NDJSON，`request_id` 关联；36 方法（system/repository/package/service/environment/project/diagnostics/operation）；事件订阅用 `sequence` 游标。
+- **环境**：全局批量写入仅 SDK 条目（服务 bin 须逐条确认）；PATH 去重、只删托管条目、写前备份；`environment.rollback` 可从 latest/时间戳备份恢复。项目环境（`config/projects.json`）**可含 SDK+Service**，切换只保留目标项目条目。
+- **平台**：IPC 端点与进程身份统一在 `core::platform`（endpoint/process），Agent 与 GUI 共用（NFR-008）。
+- **发布**：`packaging/windows/package.ps1` 打 zip；`install.ps1`（保留用户数据、升级不覆盖）/`uninstall.ps1`（数据缺省保留）。
 - **GUI 列表**：每 `package_id` 一行 + 行内版本选择器（不按版本拆行）。
+- **诊断**：Settings 页含平台诊断/数据目录打开/应用日志查看（`diagnostics.info`/`read_log`/`open_data_directory`）；托盘不可用平台检测桌面环境并降级窗口模式。
 
 ## 数据库 7 表
 
 `packages` · `package_versions`(UNIQUE pkg+ver+platform+arch) · `repositories` · `services`(→package_version_id) · `service_events`(sequence 游标) · `environment_entries` · `operation_records`
 
-## 进度与坑（2026-12-03）
+## 进度与坑（2026-12-08）
 
 **已通**：扫描/自动注册、生命周期主链路、健康检查、事件/输出落盘、环境与项目切换、单实例、托盘、订阅刷新。
 
-**P0 必修（发布门槛）**：
-1. 进程身份核验缺失（`process_identity` 恒 NULL，仅凭 PID 信号/kill）
-2. `get_events` limit 无上限 + 出站响应无 10 MiB 限额 → DoS
-3. 同步扫描/reload 持全局 DB 锁 → 30s 超时失效
-4. 日志脱敏漏 `*_TOKEN/*_SECRET/*_PASSWORD` 下划线复合键名
-5. 状态更新与事件写入非同事务
+**P0（发布门槛）已清（2026-12-03）**：
+1. 进程身份核验 ✅
+2. `get_events` limit 1–1000 + 出站响应 10 MiB 上限 ✅
+3. 扫描/reload 短锁化 + 异步 dispatch，30 秒超时可兑现 ✅
+4. 日志脱敏覆盖 `*_TOKEN/*_SECRET/*_PASSWORD/*_KEY` 复合键名 ✅
+5. 状态更新与事件写入同事务 ✅
 
-**P1**：GUI 列表收敛（现按版本摊行）、GUI 接批量/get_output/get_events/reload/退出三选项、未知方法应 `METHOD_UNKNOWN` 不断连、switch_version 仅收 installed、扫描不改写用户仓库、环境越权删改收紧、项目 apply 竞态。
+**P1 仅余**：P1-12 Linux 实机冒烟（UDS、进程组、软件渲染、托盘降级）——需 Linux 环境；路线图 P1 剩余 CI 平台矩阵实跑。
+
+**P2 收尾（2026-12-08）**：订阅写超时 10 秒、GUI request_id 比对+Windows 管道读超时 35 秒+订阅读 10 MiB 限长、版本自然排序下沉 core、`pkill -x` 精确匹配+Agent 强杀前映像核验、事件游标 `try_from` 防负值翻转、`list_service_details` JOIN 补 source、注释对齐；环境回滚 API、安装/卸载脚本（A7）、platform 收敛（endpoint/process）。剩余：CI 矩阵实跑。
 
 **范围外**：归档导入、远程仓库、Diagnostics 页、System 环境变量、自启动、macOS（P2）、国产 OS（openEuler→统信→麒麟）。
 

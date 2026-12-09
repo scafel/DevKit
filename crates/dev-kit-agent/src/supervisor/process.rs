@@ -95,7 +95,11 @@ impl ProcessSupervisor {
     }
 
     /// 启动进程并登记 pid 与进程身份（P0-1：身份在启动时捕获并持久化）。
-    pub fn start(&self, service_id: Uuid, spec: &LaunchSpec) -> Result<StartedProcess, SupervisorError> {
+    pub fn start(
+        &self,
+        service_id: Uuid,
+        spec: &LaunchSpec,
+    ) -> Result<StartedProcess, SupervisorError> {
         // 确保日志输出目录存在，供子进程重定向写入。
         if let Some(parent) = spec.stdout_path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| {
@@ -321,7 +325,7 @@ impl ProcessSupervisor {
         }
     }
 
-    /// 强制退出（仅由用户在 60 秒后显式触发）。
+    /// 强制退出（仅由用户显式触发；优雅停止 30 秒超时后不自动强杀）。
     ///
     /// 终止走子进程/Job Object 句柄（非裸 PID，天然免疫 PID 复用）；
     /// 启动时已记录身份的，终止前仍做一次核验（P0-1 防御），不一致即拒绝。
@@ -537,71 +541,12 @@ fn send_interrupt_signal(pid: u32) -> Result<(), SupervisorError> {
 
 /// 捕获指定 pid 的进程身份（P0-1）：Windows 为创建时间+映像路径，
 /// Linux 为 /proc starttime+exe+pgid；无法捕获或平台不支持时返回 None。
+/// 捕获进程身份（Windows：创建时间+映像路径；Linux：starttime+exe+pgid）。
+///
+/// 实现已下沉 core（NFR-008）：`dev_kit_core::platform::process::capture_identity`。
 pub fn capture_identity(pid: u32) -> Option<String> {
-    // Windows：进程创建时间 + 映像路径（大小写不敏感，统一小写）。
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, FALSE};
-        use windows_sys::Win32::System::Threading::{
-            GetProcessTimes, OpenProcess, QueryFullProcessImageNameW,
-            PROCESS_QUERY_LIMITED_INFORMATION,
-        };
-        unsafe {
-            // 以查询权限打开目标进程；失败即无法核验。
-            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-            if process.is_null() {
-                return None;
-            }
-            // 读取进程创建时间，作为防 PID 复用的核心标识。
-            let mut creation: FILETIME = std::mem::zeroed();
-            let mut exit: FILETIME = std::mem::zeroed();
-            let mut kernel: FILETIME = std::mem::zeroed();
-            let mut user: FILETIME = std::mem::zeroed();
-            if GetProcessTimes(process, &mut creation, &mut exit, &mut kernel, &mut user) == 0 {
-                CloseHandle(process);
-                return None;
-            }
-            // 读取映像路径，作为身份的第二重佐证。
-            let mut buffer = vec![0u16; 32_768];
-            let mut size = buffer.len() as u32;
-            if QueryFullProcessImageNameW(process, 0, buffer.as_mut_ptr(), &mut size) == 0 {
-                CloseHandle(process);
-                return None;
-            }
-            CloseHandle(process);
-            // 路径统一小写后参与比较，规避 Windows 大小写差异。
-            let path = String::from_utf16_lossy(&buffer[..size as usize]).to_lowercase();
-            // FILETIME 合成为 64 位原始值，以十六进制紧凑存储。
-            let created =
-                ((creation.dwHighDateTime as u64) << 32) | creation.dwLowDateTime as u64;
-            Some(format!("win:1:{created:x}:{path}"))
-        }
-    }
-    // Linux：/proc starttime + exe + pgid。
-    #[cfg(target_os = "linux")]
-    {
-        // 读取 /proc/<pid>/stat，解析 pgrp 与 starttime 字段。
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        // comm 字段可含空格/括号，从最后一个 ')' 之后按空格切分。
-        let rest = stat.rsplit_once(')')?.1;
-        let fields: Vec<&str> = rest.split_whitespace().collect();
-        // 去掉 pid/comm 后 fields[0]=state(3)；pgrp 为第 5 字段 → [2]。
-        let pgrp: u64 = fields.get(2)?.parse().ok()?;
-        // starttime 为第 22 字段 → [19]。
-        let starttime: u64 = fields.get(19)?.parse().ok()?;
-        // 读取 exe 符号链接作为身份的第二重佐证。
-        let exe = std::fs::read_link(format!("/proc/{pid}/exe"))
-            .ok()?
-            .to_string_lossy()
-            .into_owned();
-        Some(format!("lin:1:{starttime:x}:{pgrp:x}:{exe}"))
-    }
-    // 其它平台不支持身份捕获。
-    #[cfg(not(any(windows, target_os = "linux")))]
-    {
-        let _ = pid;
-        None
-    }
+    // 直接复用 core 的跨平台身份捕获。
+    dev_kit_core::platform::process::capture_identity(pid)
 }
 
 /// 核验 pid 当前身份是否与记录一致（P0-1）。
@@ -610,26 +555,25 @@ pub fn capture_identity(pid: u32) -> Option<String> {
 /// 一律返回 `SERVICE.IDENTITY_UNVERIFIED`（契约 §6.3），调用方应置 Unknown 并拒绝操作。
 pub fn verify_identity(pid: u32, expected_identity: Option<&str>) -> Result<(), SupervisorError> {
     // 没有身份记录时不得仅凭 PID 操作。
-    let Some(expected) = expected_identity else {
+    if expected_identity.is_none() {
         return Err(SupervisorError::new(
             ErrorCode::ServiceIdentityUnverified,
             "进程身份未记录，拒绝仅凭 PID 操作",
         ));
-    };
-    // 捕获当前身份并与记录比对。
-    match capture_identity(pid) {
+    }
+    // 身份核验逻辑已下沉 core（NFR-008），此处映射回监督层错误。
+    match dev_kit_core::platform::process::verify(pid, expected_identity) {
         // 身份一致，放行。
-        Some(current) if current == expected => Ok(()),
+        dev_kit_core::platform::process::IdentityVerdict::Match => Ok(()),
         // 身份不一致，疑似 PID 复用。
-        Some(_) => Err(SupervisorError::new(
+        dev_kit_core::platform::process::IdentityVerdict::Mismatch => Err(SupervisorError::new(
             ErrorCode::ServiceIdentityUnverified,
             "进程身份与记录不一致，疑似 PID 已复用",
         )),
         // 无法捕获身份，同样拒绝。
-        None => Err(SupervisorError::new(
-            ErrorCode::ServiceIdentityUnverified,
-            "无法核验进程身份",
-        )),
+        dev_kit_core::platform::process::IdentityVerdict::Unverifiable => Err(
+            SupervisorError::new(ErrorCode::ServiceIdentityUnverified, "无法核验进程身份"),
+        ),
     }
 }
 
@@ -823,11 +767,8 @@ mod tests {
         let identity = started.identity.clone().unwrap();
 
         // 无身份记录时 signal_with 应拒绝（P0-1 贯穿所有信号口）。
-        let rejected = ProcessSupervisor::signal_with(
-            started.pid,
-            None,
-            dev_kit_core::manifest::Signal::Kill,
-        );
+        let rejected =
+            ProcessSupervisor::signal_with(started.pid, None, dev_kit_core::manifest::Signal::Kill);
         assert_eq!(
             rejected.unwrap_err().code,
             ErrorCode::ServiceIdentityUnverified
@@ -865,16 +806,25 @@ mod tests {
         // Windows/Linux 下应能捕获到身份。
         let identity = started.identity.clone().unwrap();
         // 身份应与独立捕获结果一致（稳定标识）。
-        assert_eq!(capture_identity(started.pid).as_deref(), Some(identity.as_str()));
+        assert_eq!(
+            capture_identity(started.pid).as_deref(),
+            Some(identity.as_str())
+        );
         // 以正确身份核验应通过。
         assert!(verify_identity(started.pid, Some(&identity)).is_ok());
 
         // 以错误身份核验应被拒绝（疑似 PID 复用场景不误杀）。
         let mismatch = verify_identity(started.pid, Some("bogus-identity"));
-        assert_eq!(mismatch.unwrap_err().code, ErrorCode::ServiceIdentityUnverified);
+        assert_eq!(
+            mismatch.unwrap_err().code,
+            ErrorCode::ServiceIdentityUnverified
+        );
         // 无身份记录时应拒绝仅凭 PID 操作。
         let missing = verify_identity(started.pid, None);
-        assert_eq!(missing.unwrap_err().code, ErrorCode::ServiceIdentityUnverified);
+        assert_eq!(
+            missing.unwrap_err().code,
+            ErrorCode::ServiceIdentityUnverified
+        );
 
         // 强制退出（带防御性核验）应正常终止。
         supervisor.force_stop(service_id).unwrap();
@@ -892,12 +842,18 @@ mod tests {
         let started = supervisor.start(service_id, &sleeper_spec(output)).unwrap();
         // 无身份记录时发送信号应被拒绝。
         let rejected = ProcessSupervisor::signal_graceful(started.pid, None);
-        assert_eq!(rejected.unwrap_err().code, ErrorCode::ServiceIdentityUnverified);
+        assert_eq!(
+            rejected.unwrap_err().code,
+            ErrorCode::ServiceIdentityUnverified
+        );
         // 被拒绝后进程应仍在运行（未被误杀）。
         assert!(supervisor.is_running(service_id));
         // 身份不一致时同样拒绝。
         let rejected = ProcessSupervisor::signal_graceful(started.pid, Some("bogus-identity"));
-        assert_eq!(rejected.unwrap_err().code, ErrorCode::ServiceIdentityUnverified);
+        assert_eq!(
+            rejected.unwrap_err().code,
+            ErrorCode::ServiceIdentityUnverified
+        );
         assert!(supervisor.is_running(service_id));
 
         // 清理测试进程。

@@ -18,8 +18,8 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-/// Agent IPC 端点名（B14：系统默认命名管道目录）。
-pub const IPC_ENDPOINT_NAME: &str = r"\\.\pipe\dev-kit-agent";
+/// Agent IPC 端点名（B14：系统默认命名管道目录；定义下沉 core，NFR-008）。
+pub use dev_kit_core::platform::endpoint::PIPE_NAME as IPC_ENDPOINT_NAME;
 
 /// 仅当前用户可连接的命名管道安全属性。
 pub struct PipeSecurity {

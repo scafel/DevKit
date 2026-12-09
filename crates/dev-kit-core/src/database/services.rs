@@ -147,7 +147,8 @@ impl Database {
 
     /// 服务详情（含包名、版本），供 IPC `service.list` / `service.status` 使用。
     pub fn list_service_details(&self) -> Result<Vec<ServiceDetails>, DatabaseError> {
-        // 预编译联表查询，额外取包与版本信息。
+        // 预编译联表查询，额外取包与版本信息；
+        // 关联同时匹配 source_id，避免多仓库同名包错配（P2：JOIN 补 source 归属）。
         let mut statement = self
             .connection
             .prepare(&format!(
@@ -155,6 +156,8 @@ impl Database {
                  FROM services s
                  JOIN package_versions v ON v.id = s.package_version_id
                  JOIN packages p ON p.package_id = v.package_id
+                   AND (p.source_id = v.source_id
+                        OR (p.source_id IS NULL AND v.source_id IS NULL))
                  ORDER BY p.display_name, v.version"
             ))
             .map_err(query_error)?;

@@ -10,12 +10,12 @@ pub mod distro;
 
 use std::path::PathBuf;
 
-/// Agent IPC 端点路径（B14：优先使用系统运行时目录）。
+/// Agent IPC 端点路径（B14：优先使用系统运行时目录；定义下沉 core，NFR-008）。
 pub fn ipc_endpoint_path() -> PathBuf {
-    // 优先读取 XDG_RUNTIME_DIR，保证 socket 落在当前用户私有目录。
-    let base = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    // 固定文件名便于客户端按约定路径连接。
-    base.join("dev-kit-agent.sock")
+    // 直接复用 core 的端点定义，保持服务端与客户端一致。
+    match dev_kit_core::platform::endpoint::ipc_endpoint() {
+        dev_kit_core::platform::endpoint::Endpoint::UnixSocket(path) => path,
+        // Linux 构建下不可能出现命名管道端点。
+        dev_kit_core::platform::endpoint::Endpoint::WindowsPipe(_) => unreachable!(),
+    }
 }

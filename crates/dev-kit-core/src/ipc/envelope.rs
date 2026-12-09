@@ -172,8 +172,8 @@ mod tests {
         );
 
         // 结构非法（缺 request_id）应归为 Malformed。
-        let error = parse_request_line(r#"{"protocol_version":1,"method":"service.start"}"#)
-            .unwrap_err();
+        let error =
+            parse_request_line(r#"{"protocol_version":1,"method":"service.start"}"#).unwrap_err();
         assert_eq!(error, RequestParseError::Malformed);
 
         // 非 JSON 同样归为 Malformed。

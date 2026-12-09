@@ -76,10 +76,7 @@ mod tests {
         let raw = "3f6f2f8e-6f1b-4f0f-9f8e-1a2b3c4d5e6f";
         assert!(parse_uuid_v4_canonical(raw).is_some());
         // 大写形式应被拒绝。
-        assert!(parse_uuid_v4_canonical(
-            "3F6F2F8E-6F1B-4F0F-9F8E-1A2B3C4D5E6F"
-        )
-        .is_none());
+        assert!(parse_uuid_v4_canonical("3F6F2F8E-6F1B-4F0F-9F8E-1A2B3C4D5E6F").is_none());
         // 无连字符形式应被拒绝。
         assert!(parse_uuid_v4_canonical("3f6f2f8e6f1b4f0f9f8e1a2b3c4d5e6f").is_none());
         // nil（非 v4）应被拒绝。

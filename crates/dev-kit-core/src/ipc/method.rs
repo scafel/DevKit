@@ -56,6 +56,18 @@ pub enum Method {
     /// 从当前用户环境移除单条环境变量（仅 Windows）。
     #[serde(rename = "environment.remove_entry")]
     EnvironmentRemoveEntry,
+    /// 从托管备份恢复用户环境变量（仅 Windows，v1.2 新增）。
+    #[serde(rename = "environment.rollback")]
+    EnvironmentRollback,
+    /// 读取平台诊断与数据目录信息（v1.3 新增）。
+    #[serde(rename = "diagnostics.info")]
+    DiagnosticsInfo,
+    /// 读取应用日志文件尾部（v1.3 新增）。
+    #[serde(rename = "diagnostics.read_log")]
+    DiagnosticsReadLog,
+    /// 在文件管理器中打开数据目录（v1.3 新增）。
+    #[serde(rename = "diagnostics.open_data_directory")]
+    DiagnosticsOpenDataDirectory,
     /// 列出项目环境配置（v0.2 新增）。
     #[serde(rename = "project.list")]
     ProjectList,
@@ -127,6 +139,10 @@ impl Method {
             Self::EnvironmentApply => "environment.apply",
             Self::EnvironmentApplyEntry => "environment.apply_entry",
             Self::EnvironmentRemoveEntry => "environment.remove_entry",
+            Self::EnvironmentRollback => "environment.rollback",
+            Self::DiagnosticsInfo => "diagnostics.info",
+            Self::DiagnosticsReadLog => "diagnostics.read_log",
+            Self::DiagnosticsOpenDataDirectory => "diagnostics.open_data_directory",
             Self::ProjectList => "project.list",
             Self::ProjectApply => "project.apply",
             Self::ProjectOpenConfig => "project.open_config",
@@ -169,6 +185,10 @@ impl Method {
             "environment.apply" => Self::EnvironmentApply,
             "environment.apply_entry" => Self::EnvironmentApplyEntry,
             "environment.remove_entry" => Self::EnvironmentRemoveEntry,
+            "environment.rollback" => Self::EnvironmentRollback,
+            "diagnostics.info" => Self::DiagnosticsInfo,
+            "diagnostics.read_log" => Self::DiagnosticsReadLog,
+            "diagnostics.open_data_directory" => Self::DiagnosticsOpenDataDirectory,
             "project.list" => Self::ProjectList,
             "project.apply" => Self::ProjectApply,
             "project.open_config" => Self::ProjectOpenConfig,
@@ -243,6 +263,10 @@ mod tests {
             Method::EnvironmentApply,
             Method::EnvironmentApplyEntry,
             Method::EnvironmentRemoveEntry,
+            Method::EnvironmentRollback,
+            Method::DiagnosticsInfo,
+            Method::DiagnosticsReadLog,
+            Method::DiagnosticsOpenDataDirectory,
             Method::ProjectList,
             Method::ProjectApply,
             Method::ProjectOpenConfig,

@@ -65,3 +65,73 @@ impl Tray {
         None
     }
 }
+
+/// 托盘可用性判定结果（P1-5：Linux 桌面环境检测与降级文案）。
+#[derive(Debug, Clone)]
+pub struct TrayAvailability {
+    /// 托盘是否可用。
+    pub supported: bool,
+    /// 平台/桌面环境描述文本（用于降级提示）。
+    pub desktop: String,
+    /// 不可用时的原因说明（用于日志）。
+    pub reason: String,
+}
+
+/// 检测当前平台的托盘可用性。
+pub fn availability() -> TrayAvailability {
+    // Windows 具备完整托盘实现。
+    #[cfg(windows)]
+    {
+        TrayAvailability {
+            supported: true,
+            desktop: "Windows".to_owned(),
+            reason: String::new(),
+        }
+    }
+    // Linux：当前无托盘实现，检测桌面环境用于降级提示（P1-5）。
+    #[cfg(target_os = "linux")]
+    {
+        let desktop = linux_desktop();
+        TrayAvailability {
+            supported: false,
+            desktop: desktop.clone(),
+            reason: format!("Linux 桌面环境（{desktop}）暂无托盘实现，已降级为窗口模式"),
+        }
+    }
+    // 其余平台同样降级为窗口模式。
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        TrayAvailability {
+            supported: false,
+            desktop: "未知平台".to_owned(),
+            reason: "当前平台暂无托盘实现，已降级为窗口模式".to_owned(),
+        }
+    }
+}
+
+// Linux 桌面环境检测：按环境变量识别，供降级文案使用。
+#[cfg(target_os = "linux")]
+fn linux_desktop() -> String {
+    // 优先 XDG_CURRENT_DESKTOP（冒号分隔可含多个桌面名）。
+    if let Some(value) = std::env::var_os("XDG_CURRENT_DESKTOP") {
+        let value = value.to_string_lossy().trim().to_owned();
+        if !value.is_empty() {
+            return value;
+        }
+    }
+    // 其次 DESKTOP_SESSION。
+    if let Some(value) = std::env::var_os("DESKTOP_SESSION") {
+        let value = value.to_string_lossy().trim().to_owned();
+        if !value.is_empty() {
+            return value;
+        }
+    }
+    // 图形会话存在但无法识别时提示未知会话。
+    let has_graphics =
+        std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some();
+    if has_graphics {
+        "未知图形会话".to_owned()
+    } else {
+        "无图形会话".to_owned()
+    }
+}

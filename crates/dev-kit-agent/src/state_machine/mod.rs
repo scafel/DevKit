@@ -30,7 +30,10 @@ pub fn can_transition(from: ServiceStatus, to: ServiceStatus) -> bool {
         // 运行中可进入重载、停止流程，或异常降级为失败/未知。
         Running => matches!(to, Reloading | Stopping | Failed | Unknown),
         // 重载结束回到运行/失败/未知；期间允许停止或重新尝试启动（B7）。
-        Reloading => matches!(to, Running | Failed | Unknown | Starting | Stopping | Stopped),
+        Reloading => matches!(
+            to,
+            Running | Failed | Unknown | Starting | Stopping | Stopped
+        ),
         // 停止流程只能落到已停止、失败或未知；卡在停止态时允许重新尝试启动（B7）。
         Stopping => matches!(to, Stopped | Failed | Unknown | Starting),
         // 失败后允许重试启动、收敛为已停止，或停止残留进程（§3.11）。
@@ -128,6 +131,9 @@ mod tests {
             ServiceStatus::Stopped
         ));
         // 失败态可停止残留进程（§3.11）。
-        assert!(can_transition(ServiceStatus::Failed, ServiceStatus::Stopping));
+        assert!(can_transition(
+            ServiceStatus::Failed,
+            ServiceStatus::Stopping
+        ));
     }
 }

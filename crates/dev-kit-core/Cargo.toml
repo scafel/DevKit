@@ -30,3 +30,8 @@ rusqlite = { workspace = true }
 toml = { workspace = true }
 # UUID 生成
 uuid = { workspace = true }
+
+# Windows 平台专用依赖（进程身份捕获）
+[target.'cfg(windows)'.dependencies]
+# Windows API 绑定
+windows-sys = { workspace = true }

@@ -307,8 +307,9 @@ impl Runtime {
         let mut file = self.load_managed_env();
         // PATH 需要按值精确匹配后移除；其他变量按名移除。
         if name.eq_ignore_ascii_case("PATH") {
-            file.entries
-                .retain(|record| !(record.name.eq_ignore_ascii_case("PATH") && record.value == value));
+            file.entries.retain(|record| {
+                !(record.name.eq_ignore_ascii_case("PATH") && record.value == value)
+            });
         } else {
             file.entries
                 .retain(|record| !record.name.eq_ignore_ascii_case(name));
@@ -357,7 +358,9 @@ impl Runtime {
             process_started_at: details.record.service.process_started_at,
             // checked_at 随每次健康检查回填（P1-4，契约 §4.1）。
             health: Some(HealthView {
-                state: snapshot.map(|snapshot| snapshot.state).unwrap_or(HealthState::Unknown),
+                state: snapshot
+                    .map(|snapshot| snapshot.state)
+                    .unwrap_or(HealthState::Unknown),
                 checked_at: snapshot.map(|snapshot| snapshot.checked_at),
             }),
             updated_at: details.record.service.updated_at,
@@ -444,10 +447,7 @@ impl Runtime {
     }
 
     /// 当前已激活 SDK 版本对应的用户环境变量候选（含服务条目）；`batch` 标记可批量写入（B4）。
-    fn environment_entries(
-        &self,
-        database: &Database,
-    ) -> Result<Vec<EnvCandidate>, BackendError> {
+    fn environment_entries(&self, database: &Database) -> Result<Vec<EnvCandidate>, BackendError> {
         // 读取全部包，供后续按类别筛选。
         let packages = database.list_packages().map_err(db_error)?;
         // 读取全部版本，供按包匹配已安装版本。
@@ -913,7 +913,9 @@ impl Runtime {
                 record
                     .as_ref()
                     .and_then(|record| record.service.process_identity.clone()),
-                record.as_ref().and_then(|record| record.service.last_exit_code),
+                record
+                    .as_ref()
+                    .and_then(|record| record.service.last_exit_code),
                 now,
                 Some(&event),
             );
@@ -1070,12 +1072,7 @@ fn run_reload_command(
     working_directory: &Path,
 ) -> Result<(), BackendError> {
     // 套用固定超时上限执行。
-    run_reload_command_with_timeout(
-        executable,
-        args,
-        working_directory,
-        RELOAD_COMMAND_TIMEOUT,
-    )
+    run_reload_command_with_timeout(executable, args, working_directory, RELOAD_COMMAND_TIMEOUT)
 }
 
 /// 按给定超时上限执行 reload 子进程；超时杀除并返回 `SERVICE.RELOAD_FAILED`。
@@ -1701,7 +1698,11 @@ impl ServiceRuntime for Runtime {
             ));
         }
         // 环境写入全局互斥（M11），与 project.apply 等串行。
-        let _env_guard = self.inner.env_lock.lock().unwrap_or_else(|error| error.into_inner());
+        let _env_guard = self
+            .inner
+            .env_lock
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         // 汇总当前应生效的环境变量；数据库锁必须在此作用域内释放，
         // 否则后面 `environment()` 再次加锁会造成同一线程自锁。
         let entries = {
@@ -1750,7 +1751,11 @@ impl ServiceRuntime for Runtime {
         let name = name.trim();
         validate_env_name(name)?;
         // 环境写入全局互斥（M11）。
-        let _env_guard = self.inner.env_lock.lock().unwrap_or_else(|error| error.into_inner());
+        let _env_guard = self
+            .inner
+            .env_lock
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         // 只写入这一条条目（PATH 会按下标追加并去重）。
         write_user_environment(&[(name.to_owned(), value.to_owned())], &self.inner.root)?;
         // 写入成功后登记为托管条目。
@@ -1778,7 +1783,11 @@ impl ServiceRuntime for Runtime {
         let name = name.trim();
         validate_env_name(name)?;
         // 环境写入全局互斥（M11）。
-        let _env_guard = self.inner.env_lock.lock().unwrap_or_else(|error| error.into_inner());
+        let _env_guard = self
+            .inner
+            .env_lock
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         // 读取托管登记并判定该条目是否托管。
         let managed = self.load_managed_env();
         // 非托管条目必须显式 force=true（B10）。
@@ -1794,6 +1803,211 @@ impl ServiceRuntime for Runtime {
         // 从托管登记中移除该条目。
         self.drop_managed_entry(name, value);
         self.environment()
+    }
+
+    /// 从托管备份恢复用户环境变量；`backup` 缺省为最近一次备份（P1-3）。
+    fn rollback_environment(
+        &self,
+        backup: Option<&str>,
+    ) -> Result<serde_json::Value, BackendError> {
+        // 非 Windows 平台不支持用户环境回滚。
+        if !cfg!(windows) {
+            return Err(BackendError::new(
+                ErrorCode::EnvironmentScopeUnsupported,
+                "当前平台不支持环境变量回滚",
+                false,
+            ));
+        }
+        // 环境写入全局互斥（M11），与 apply/remove 串行。
+        let _env_guard = self
+            .inner
+            .env_lock
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        // 解析备份文件：latest 用最新备份，时间戳用带戳副本。
+        let directory = self.inner.root.join("logs/application");
+        let (path, label) = match backup {
+            // 时间戳副本（router 已校验为纯数字）。
+            Some(stamp) if !stamp.eq_ignore_ascii_case("latest") => (
+                directory.join(format!("user-env-backup-{stamp}.json")),
+                stamp.to_owned(),
+            ),
+            // 缺省与 latest 均指向最近一次备份。
+            _ => (directory.join("user-env-backup.json"), "latest".to_owned()),
+        };
+        // 备份不存在时直接报错，不产生任何写入副作用。
+        if !path.is_file() {
+            return Err(BackendError::new(
+                ErrorCode::EnvironmentRollbackFailed,
+                format!("备份不存在：{}", path.display()),
+                false,
+            ));
+        }
+        // 读取并解析备份记录。
+        let mut bytes = std::fs::read(&path).map_err(|error| {
+            BackendError::new(
+                ErrorCode::EnvironmentRollbackFailed,
+                format!("无法读取环境变量备份：{error}"),
+                false,
+            )
+        })?;
+        // 兼容 PowerShell 5.1 `-Encoding UTF8` 写入的 BOM 头（serde_json 不接受 BOM）。
+        if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            bytes.drain(..3);
+        }
+        let records: Vec<ManagedEnvRecord> = serde_json::from_slice(&bytes).map_err(|error| {
+            BackendError::new(
+                ErrorCode::EnvironmentRollbackFailed,
+                format!("环境变量备份解析失败：{error}"),
+                false,
+            )
+        })?;
+        // 执行恢复（恢复前会再写一份备份，使回滚本身可撤销）。
+        restore_user_environment(&records, &self.inner.root)?;
+        // 同步托管登记，保证回滚后的条目仍可被 remove/值比对识别。
+        let restored: Vec<(String, String)> = records
+            .iter()
+            .filter(|record| !record.name.eq_ignore_ascii_case("PATH"))
+            .map(|record| (record.name.clone(), record.value.clone()))
+            .collect();
+        self.record_managed_entries(&restored);
+        // 把回滚动作写入应用日志。
+        let _ = dev_kit_core::logging::append_application_log(
+            self.inner.root.join("logs/application"),
+            "INFO",
+            &format!("已从备份 {label} 恢复 {} 条用户环境变量", records.len()),
+        );
+        // 返回恢复条目数与备份标识。
+        Ok(serde_json::json!({
+            "restored": records.len(),
+            "backup": label,
+        }))
+    }
+
+    /// 汇总平台诊断与数据目录信息（FR-012 Diagnostics 页数据源）。
+    fn diagnostics_info(&self) -> Result<serde_json::Value, BackendError> {
+        // 数据根目录。
+        let root = self.inner.root.clone();
+        // 数据库文件路径与大小（缺失时大小记为 0）。
+        let database_path = root.join("database/devkit.db");
+        let database_size = std::fs::metadata(&database_path)
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
+        // 应用日志目录与日志文件列表（按修改时间倒序）。
+        let logs_directory = root.join("logs/application");
+        let mut files: Vec<serde_json::Value> = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&logs_directory) {
+            // 逐个统计日志文件的名称、大小与修改时间。
+            for entry in entries.flatten() {
+                // 只统计常规文件。
+                let Ok(metadata) = entry.metadata() else {
+                    continue;
+                };
+                if !metadata.is_file() {
+                    continue;
+                }
+                // 只列应用日志（*.log），排除同目录下的备份 JSON 等辅助文件。
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !name.to_ascii_lowercase().ends_with(".log") {
+                    continue;
+                }
+                // 修改时间转 Unix 毫秒（不可用记 0）。
+                let modified_at = metadata
+                    .modified()
+                    .ok()
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|duration| duration.as_millis() as i64)
+                    .unwrap_or(0);
+                files.push(serde_json::json!({
+                    "name": name,
+                    "size_bytes": metadata.len(),
+                    "modified_at": modified_at,
+                }));
+            }
+        }
+        // 按修改时间倒序，最新的日志排在最前。
+        files.sort_by(|left, right| {
+            right["modified_at"]
+                .as_i64()
+                .unwrap_or(0)
+                .cmp(&left["modified_at"].as_i64().unwrap_or(0))
+        });
+        // IPC 端点描述文本。
+        let endpoint = match dev_kit_core::platform::endpoint::ipc_endpoint() {
+            dev_kit_core::platform::endpoint::Endpoint::WindowsPipe(name) => name.to_owned(),
+            dev_kit_core::platform::endpoint::Endpoint::UnixSocket(path) => {
+                path.display().to_string()
+            }
+        };
+        // 组装诊断信息。
+        Ok(serde_json::json!({
+            "root": root.display().to_string(),
+            "platform": {
+                "os": std::env::consts::OS,
+                "arch": std::env::consts::ARCH,
+                "endpoint": endpoint,
+                "agent_version": env!("CARGO_PKG_VERSION"),
+            },
+            "database": {
+                "path": database_path.display().to_string(),
+                "size_bytes": database_size,
+            },
+            "logs": {
+                "directory": logs_directory.display().to_string(),
+                "files": files,
+            },
+            "config": {
+                "path": root.join("config").display().to_string(),
+            },
+        }))
+    }
+
+    /// 读取应用日志文件尾部；文件名必须是纯文件名（防路径穿越）。
+    fn diagnostics_read_log(
+        &self,
+        file: &str,
+        tail_lines: u32,
+    ) -> Result<serde_json::Value, BackendError> {
+        // 文件名校验：拒绝空名、路径分隔符、上跳与 NUL。
+        let name = file.trim();
+        if name.is_empty()
+            || name.contains(['/', '\\'])
+            || name.contains("..")
+            || name.contains('\0')
+        {
+            return Err(BackendError::new(
+                ErrorCode::ValidationPathInvalid,
+                "日志文件名非法",
+                false,
+            ));
+        }
+        // 日志必须位于 logs/application 目录内。
+        let directory = self.inner.root.join("logs/application");
+        let path = directory.join(name);
+        // 读取文件内容；不存在时按存储未找到返回。
+        let bytes = std::fs::read(&path).map_err(|error| {
+            BackendError::new(
+                ErrorCode::StorageNotFound,
+                format!("日志文件不存在或不可读：{error}"),
+                false,
+            )
+        })?;
+        // 宽容解码后按行拆分。
+        let text = String::from_utf8_lossy(&bytes);
+        let lines: Vec<&str> = text.lines().collect();
+        // 只保留末尾 tail_lines 行。
+        let start = lines.len().saturating_sub(tail_lines as usize);
+        // 返回文件名与尾部内容。
+        Ok(serde_json::json!({
+            "file": name,
+            "lines": lines[start..].to_vec(),
+        }))
+    }
+
+    /// 在文件管理器中打开数据根目录（database/repositories/config/logs 所在目录）。
+    fn diagnostics_open_data_directory(&self) -> Result<(), BackendError> {
+        // 复用统一的目录打开逻辑。
+        open_path(&self.inner.root)
     }
 
     /// 返回项目环境目录：配置路径、当前激活项与项目摘要列表。
@@ -1842,7 +2056,11 @@ impl ServiceRuntime for Runtime {
             ));
         }
         // 环境写入全局互斥（M11）：与 apply/remove_entry 串行，避免并发竞态。
-        let _env_guard = self.inner.env_lock.lock().unwrap_or_else(|error| error.into_inner());
+        let _env_guard = self
+            .inner
+            .env_lock
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         // 读取配置并定位目标项目。
         let mut file = self.load_projects()?;
         // 在项目列表中查找并克隆目标项目。
@@ -3599,7 +3817,7 @@ fn write_user_environment_impl(
     // 且对已保护文件不可重复执行；icacls /inheritance:r /grant:r 可重复且无需特权（2026-12-03 验收缺陷修复）。
     for path in [&backup_path, &stamped_path] {
         script.push_str(&format!(
-            "Set-Content -LiteralPath '{}' -Value '{}' -Encoding UTF8\n\
+            "[IO.File]::WriteAllText('{}','{}',[System.Text.UTF8Encoding]::new($false))\n\
              $u=[System.Security.Principal.WindowsIdentity]::GetCurrent().Name\n\
              & icacls.exe '{}' /inheritance:r /grant:r \"${{u}}:(F)\" | Out-Null\n\
              if($LASTEXITCODE -ne 0){{throw \"icacls exit $LASTEXITCODE\"}}\n",
@@ -3725,9 +3943,7 @@ fn collect_managed_backup(
         }
     }
     // 重建 PATH 时，备份现有的 %DevKit_ROOT% 段。
-    if rebuild_path
-        && let Some(path) = user.get("path")
-    {
+    if rebuild_path && let Some(path) = user.get("path") {
         // 按分号拆分并筛选 %DevKit_ROOT% 段。
         for part in path.split(';') {
             let part = part.trim();
@@ -3791,7 +4007,7 @@ fn remove_user_environment_entry(name: &str, value: &str, root: &Path) -> Result
     let mut script = String::from("$ErrorActionPreference='Stop'\n");
     for path in [&backup_path, &stamped_path] {
         script.push_str(&format!(
-            "Set-Content -LiteralPath '{}' -Value '{}' -Encoding UTF8\n\
+            "[IO.File]::WriteAllText('{}','{}',[System.Text.UTF8Encoding]::new($false))\n\
              $u=[System.Security.Principal.WindowsIdentity]::GetCurrent().Name\n\
              & icacls.exe '{}' /inheritance:r /grant:r \"${{u}}:(F)\" | Out-Null\n\
              if($LASTEXITCODE -ne 0){{throw \"icacls exit $LASTEXITCODE\"}}\n",
@@ -3867,6 +4083,141 @@ fn remove_user_environment_entry(
         "当前平台不支持写入用户环境变量",
         false,
     ))
+}
+
+// 非 Windows 平台不支持环境变量回滚。
+#[cfg(not(windows))]
+fn restore_user_environment(
+    _records: &[ManagedEnvRecord],
+    _root: &Path,
+) -> Result<(), BackendError> {
+    // 直接返回不支持的错误。
+    Err(BackendError::new(
+        ErrorCode::EnvironmentScopeUnsupported,
+        "当前平台不支持环境变量回滚",
+        false,
+    ))
+}
+
+/// 从备份记录恢复用户环境：PATH 记录按段追加去重，其余按名恢复旧值；
+/// 恢复前把当前值写入新的最新/时间戳备份，使回滚本身可撤销（P1-3）。
+#[cfg(windows)]
+fn restore_user_environment(records: &[ManagedEnvRecord], root: &Path) -> Result<(), BackendError> {
+    // 备份目录位于应用日志目录下。
+    let directory = root.join("logs/application");
+    std::fs::create_dir_all(&directory).map_err(|error| {
+        BackendError::new(
+            ErrorCode::EnvironmentBackupFailed,
+            format!("无法创建环境变量备份目录：{error}"),
+            false,
+        )
+    })?;
+    // 恢复前备份当前值：仅涉及本次触碰的名称（C4）。
+    let user = user_environment();
+    let mut current: Vec<ManagedEnvRecord> = Vec::new();
+    for record in records {
+        // PATH 记录备份当前的 %DevKit_ROOT% 段。
+        if record.name.eq_ignore_ascii_case("PATH") {
+            if let Some(path) = user.get("path") {
+                for part in path.split(';') {
+                    let part = part.trim();
+                    if part.to_ascii_uppercase().starts_with("%DEVKIT_ROOT%") {
+                        current.push(ManagedEnvRecord {
+                            name: "PATH".to_owned(),
+                            value: part.to_owned(),
+                            written_at: now_millis(),
+                        });
+                    }
+                }
+            }
+            continue;
+        }
+        // 普通变量记录覆盖前的旧值（若存在）。
+        if let Some(previous) = user.get(&record.name.to_ascii_lowercase()) {
+            current.push(ManagedEnvRecord {
+                name: record.name.clone(),
+                value: previous.clone(),
+                written_at: now_millis(),
+            });
+        }
+    }
+    // 序列化备份内容；失败视为备份失败。
+    let backup_json = serde_json::to_string(&current).map_err(|error| {
+        BackendError::new(
+            ErrorCode::EnvironmentBackupFailed,
+            format!("无法序列化环境变量备份：{error}"),
+            false,
+        )
+    })?;
+    // 最新备份路径与时间戳副本路径（份数不限，C4）。
+    let backup_path = directory.join("user-env-backup.json");
+    let stamp = now_millis();
+    let stamped_path = directory.join(format!("user-env-backup-{stamp}.json"));
+    // 构造 PowerShell 脚本：先写两份备份（收紧 ACL），再恢复条目。
+    let mut script = String::from("$ErrorActionPreference='Stop'\n");
+    for path in [&backup_path, &stamped_path] {
+        script.push_str(&format!(
+            "[IO.File]::WriteAllText('{}','{}',[System.Text.UTF8Encoding]::new($false))\n\
+             $u=[System.Security.Principal.WindowsIdentity]::GetCurrent().Name\n\
+             & icacls.exe '{}' /inheritance:r /grant:r \"${{u}}:(F)\" | Out-Null\n\
+             if($LASTEXITCODE -ne 0){{throw \"icacls exit $LASTEXITCODE\"}}\n",
+            powershell_escape(&path.to_string_lossy()),
+            powershell_escape(&backup_json),
+            powershell_escape(&path.to_string_lossy()),
+        ));
+    }
+    // 打开用户环境注册表键。
+    script.push_str(
+        "$key=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment',$true)\n\
+         if($null -eq $key){{$key=[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')}}\n",
+    );
+    // PATH 记录按段追加并去重。
+    let path_parts: Vec<&str> = records
+        .iter()
+        .filter(|record| record.name.eq_ignore_ascii_case("PATH"))
+        .map(|record| record.value.as_str())
+        .collect();
+    if !path_parts.is_empty() {
+        // 读取现有 PATH 并按分号拆分。
+        script.push_str(
+            "$p=[string]$key.GetValue('PATH','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)\n\
+             $parts=$p.Split(';',[StringSplitOptions]::RemoveEmptyEntries)\n",
+        );
+        // 逐段追加，已存在的段跳过。
+        for part in path_parts {
+            script.push_str(&format!(
+                "if(-not ($parts | Where-Object {{ $_ -ieq '{}' }})) {{ $parts += '{}' }}\n",
+                powershell_escape(part),
+                powershell_escape(part)
+            ));
+        }
+        // 以可展开类型写回 PATH。
+        script.push_str("$key.SetValue('PATH',($parts -join ';'),'ExpandString')\n");
+    }
+    // 普通变量按名恢复旧值。
+    for record in records
+        .iter()
+        .filter(|record| !record.name.eq_ignore_ascii_case("PATH"))
+    {
+        // 含 %VAR% 的值必须以可展开类型写入。
+        let kind = if record.value.contains('%') {
+            "ExpandString"
+        } else {
+            "String"
+        };
+        script.push_str(&format!(
+            "$key.SetValue('{}','{}','{}')\n",
+            powershell_escape(&record.name),
+            powershell_escape(&record.value),
+            kind
+        ));
+    }
+    // 关闭注册表键并执行脚本。
+    script.push_str("$key.Close()\n");
+    // 执行脚本，失败时转为回滚错误。
+    run_powershell(&script)
+        .map(|_| ())
+        .map_err(|message| BackendError::new(ErrorCode::EnvironmentRollbackFailed, message, false))
 }
 
 // 转义 PowerShell 单引号字符串中的单引号。
@@ -4186,7 +4537,11 @@ mod tests {
         // 非法名应拒绝，错误码 VARIABLE_NAME_INVALID。
         for bad in ["", "1ABC", "A-B", "A B", "A=B", "A.B", "A$B", "中文"] {
             let error = validate_env_name(bad).unwrap_err();
-            assert_eq!(error.code, ErrorCode::EnvironmentVariableNameInvalid, "name={bad}");
+            assert_eq!(
+                error.code,
+                ErrorCode::EnvironmentVariableNameInvalid,
+                "name={bad}"
+            );
         }
     }
 
@@ -4212,7 +4567,11 @@ mod tests {
             value: "%DevKit_ROOT%\\sdk\\java".to_owned(),
             written_at: 1,
         });
-        assert!(is_managed_entry("JAVA_HOME", "%DevKit_ROOT%\\sdk\\java", &file));
+        assert!(is_managed_entry(
+            "JAVA_HOME",
+            "%DevKit_ROOT%\\sdk\\java",
+            &file
+        ));
         // 值不同仍按名托管（普通变量）。
         assert!(is_managed_entry("java_home", "other-value", &file));
         // PATH 需值精确匹配登记。
@@ -4221,7 +4580,11 @@ mod tests {
             value: "%DevKit_ROOT%\\custom\\bin".to_owned(),
             written_at: 1,
         });
-        assert!(is_managed_entry("PATH", "%DevKit_ROOT%\\custom\\bin", &file));
+        assert!(is_managed_entry(
+            "PATH",
+            "%DevKit_ROOT%\\custom\\bin",
+            &file
+        ));
         assert!(!is_managed_entry("PATH", "C:\\other", &file));
         // 其他变量未登记则不托管。
         assert!(!is_managed_entry("NODE_HOME", "x", &file));

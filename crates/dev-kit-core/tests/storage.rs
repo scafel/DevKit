@@ -287,10 +287,7 @@ fn updates_service_runtime_and_event_in_one_transaction() {
         )
         .unwrap_err();
     // 错误码应为 StorageNotFound。
-    assert_eq!(
-        error.code,
-        dev_kit_core::error::ErrorCode::StorageNotFound
-    );
+    assert_eq!(error.code, dev_kit_core::error::ErrorCode::StorageNotFound);
     // 事务应回滚，事件总数仍为 1。
     assert_eq!(database.events_since(0, 10).unwrap().len(), 1);
 }

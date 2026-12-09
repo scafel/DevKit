@@ -37,6 +37,13 @@ impl Database {
         after_sequence: u64,
         limit: usize,
     ) -> Result<Vec<(u64, ServiceEvent)>, DatabaseError> {
+        // 游标与上限需落在 i64 范围内，越界视为调用参数异常。
+        let after_sequence = i64::try_from(after_sequence).map_err(|_| {
+            DatabaseError::new(ErrorCode::StorageCorrupted, "after_sequence 超出 i64 范围")
+        })?;
+        // 页大小同理做范围收敛。
+        let limit = i64::try_from(limit)
+            .map_err(|_| DatabaseError::new(ErrorCode::StorageCorrupted, "limit 超出 i64 范围"))?;
         // 预编译带游标与上限的查询语句。
         let mut statement = self
             .connection
@@ -52,15 +59,20 @@ impl Database {
 
         // 逐行映射为原始结构并收集。
         let rows = statement
-            .query_map(params![after_sequence as i64, limit as i64], map_event_row)
+            .query_map(params![after_sequence, limit], map_event_row)
             .map_err(query_error)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(query_error)?;
         // 把原始结构转换为事件，并保留序号。
         rows.into_iter()
             .map(|raw| {
-                // 提取序号（查询时已限制为非负）。
-                let sequence = raw.sequence as u64;
+                // 提取序号；负值说明数据损坏（P2：i64→u64 硬转改 try_from）。
+                let sequence = u64::try_from(raw.sequence).map_err(|_| {
+                    DatabaseError::new(
+                        ErrorCode::StorageCorrupted,
+                        "service_events.sequence 为负，数据损坏",
+                    )
+                })?;
                 // 转换事件本体，与序号一起返回。
                 raw.into_event().map(|event| (sequence, event))
             })
@@ -74,6 +86,16 @@ impl Database {
         limit: usize,
         before_sequence: Option<u64>,
     ) -> Result<Vec<(u64, ServiceEvent)>, DatabaseError> {
+        // 游标与页大小统一收敛到 i64 范围，越界视为数据损坏（P2）。
+        let before_sequence = before_sequence
+            .map(i64::try_from)
+            .transpose()
+            .map_err(|_| {
+                DatabaseError::new(ErrorCode::StorageCorrupted, "before_sequence 超出 i64 范围")
+            })?;
+        // 页大小同理。
+        let limit = i64::try_from(limit)
+            .map_err(|_| DatabaseError::new(ErrorCode::StorageCorrupted, "limit 超出 i64 范围"))?;
         // 预编译查询语句，游标为空时不过滤上界。
         let mut statement = self
             .connection
@@ -91,11 +113,7 @@ impl Database {
         // 逐行映射为原始结构并收集，游标转为可空整数绑定。
         let rows = statement
             .query_map(
-                params![
-                    service_id.to_string(),
-                    before_sequence.map(|value| value as i64),
-                    limit as i64
-                ],
+                params![service_id.to_string(), before_sequence, limit],
                 map_event_row,
             )
             .map_err(query_error)?
@@ -104,8 +122,13 @@ impl Database {
         // 把原始结构转换为事件，并保留序号。
         rows.into_iter()
             .map(|raw| {
-                // 提取序号（查询时已限制为非负）。
-                let sequence = raw.sequence as u64;
+                // 提取序号；负值说明数据损坏（P2）。
+                let sequence = u64::try_from(raw.sequence).map_err(|_| {
+                    DatabaseError::new(
+                        ErrorCode::StorageCorrupted,
+                        "service_events.sequence 为负，数据损坏",
+                    )
+                })?;
                 // 转换事件本体，与序号一起返回。
                 raw.into_event().map(|event| (sequence, event))
             })
@@ -123,8 +146,13 @@ impl Database {
                 |row| row.get(0),
             )
             .map_err(query_error)?;
-        // 转为无符号返回。
-        Ok(value as u64)
+        // 转为无符号返回；负值说明数据损坏（P2）。
+        u64::try_from(value).map_err(|_| {
+            DatabaseError::new(
+                ErrorCode::StorageCorrupted,
+                "service_events.sequence 为负，数据损坏",
+            )
+        })
     }
 
     /// 在同一事务内更新服务运行状态并追加一条事件（NFR-009：状态与事件同事务）。
@@ -232,8 +260,13 @@ fn insert_event_on(
             ],
         )
         .map_err(write_error)?;
-    // 返回分配的序号。
-    Ok(sequence as u64)
+    // 返回分配的序号；负值说明数据损坏（P2）。
+    u64::try_from(sequence).map_err(|_| {
+        DatabaseError::new(
+            ErrorCode::StorageCorrupted,
+            "service_events.sequence 为负，数据损坏",
+        )
+    })
 }
 
 // service_events 表的原始行结构。

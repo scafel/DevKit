@@ -225,6 +225,13 @@ pub fn bootstrap() {
     let tray = tray::Tray::new();
     // 记录托盘是否可用，供关窗行为判断。
     let tray_available = tray.is_some();
+    // 记录托盘可用性检测结果（P1-5：降级环境排查依据）。
+    let availability = tray::availability();
+    if availability.supported {
+        log_ui("INFO", &format!("系统托盘可用：{}", availability.desktop));
+    } else {
+        log_ui("WARN", &availability.reason);
+    }
     // 展示系统版本描述。
     ui.set_system_os(system_os().into());
     // 展示编译信息。
@@ -328,12 +335,17 @@ fn wire_callbacks(
         spawn_refresh(weak.clone(), refresh_launcher.clone());
     });
 
-    // 页面导航：切换当前展示页。
+    // 页面导航：切换当前展示页；进入 Settings 时加载诊断信息。
     let weak = ui.as_weak();
+    let diagnostics_launcher = launcher.clone();
     ui.on_navigate(move |page| {
         // 窗口仍存在时才写入页码。
         if let Some(ui) = weak.upgrade() {
             ui.set_current_page(page);
+        }
+        // Settings 页（第 4 页）触发诊断信息加载。
+        if page == 4 {
+            spawn_diagnostics_load(weak.clone(), diagnostics_launcher.clone());
         }
     });
 
@@ -402,21 +414,33 @@ fn wire_callbacks(
     let action_launcher = launcher.clone();
     ui.on_start_all_services(move || {
         // 发起批量启动请求。
-        spawn_batch_action(weak.clone(), Method::ServiceStartAll, action_launcher.clone());
+        spawn_batch_action(
+            weak.clone(),
+            Method::ServiceStartAll,
+            action_launcher.clone(),
+        );
     });
     // 批量停止全部服务。
     let weak = ui.as_weak();
     let action_launcher = launcher.clone();
     ui.on_stop_all_services(move || {
         // 发起批量停止请求。
-        spawn_batch_action(weak.clone(), Method::ServiceStopAll, action_launcher.clone());
+        spawn_batch_action(
+            weak.clone(),
+            Method::ServiceStopAll,
+            action_launcher.clone(),
+        );
     });
     // 批量重启全部服务。
     let weak = ui.as_weak();
     let action_launcher = launcher.clone();
     ui.on_restart_all_services(move || {
         // 发起批量重启请求。
-        spawn_batch_action(weak.clone(), Method::ServiceRestartAll, action_launcher.clone());
+        spawn_batch_action(
+            weak.clone(),
+            Method::ServiceRestartAll,
+            action_launcher.clone(),
+        );
     });
     // 查看服务输出与事件。
     let weak = ui.as_weak();
@@ -633,6 +657,22 @@ fn wire_callbacks(
         spawn_project_config_dir(weak.clone(), action_launcher.clone());
     });
 
+    // 打开数据根目录（诊断页）。
+    let weak = ui.as_weak();
+    let action_launcher = launcher.clone();
+    ui.on_open_data_directory(move || {
+        // 在后台请求 Agent 打开数据目录。
+        spawn_data_directory(weak.clone(), action_launcher.clone());
+    });
+
+    // 查看指定应用日志文件（诊断页）。
+    let weak = ui.as_weak();
+    let action_launcher = launcher.clone();
+    ui.on_view_diagnostic_log(move |file| {
+        // 在后台读取日志并弹出查看对话框。
+        spawn_diagnostic_log_view(weak.clone(), file.to_string(), action_launcher.clone());
+    });
+
     // 请求退出：弹出二次确认对话框。
     let weak = ui.as_weak();
     let controller_request = controller.clone();
@@ -669,7 +709,11 @@ fn wire_callbacks(
             controller_confirm.begin();
             // 模式 1：退出界面但保留服务（FR-009），不调用 shutdown。
             if mode == 1 {
-                spawn_exit_keep_services(weak.clone(), controller_confirm.clone(), shutdown_launcher.clone());
+                spawn_exit_keep_services(
+                    weak.clone(),
+                    controller_confirm.clone(),
+                    shutdown_launcher.clone(),
+                );
                 return;
             }
             // 模式 2：停止全部服务并退出。
@@ -697,7 +741,12 @@ fn wire_callbacks(
             ui.set_exit_message("".into());
             controller_force.begin();
             // 强制停止全部并退出。
-            spawn_shutdown(weak.clone(), true, controller_force.clone(), shutdown_launcher.clone());
+            spawn_shutdown(
+                weak.clone(),
+                true,
+                controller_force.clone(),
+                shutdown_launcher.clone(),
+            );
         }
     });
     // 取消退出：恢复界面状态。
@@ -734,15 +783,26 @@ fn wire_callbacks(
                 // 告知界面无需真正关闭。
                 return true;
             }
-            // 无托盘时记录并转入退出确认。
-            log_ui("WARN", "窗口关闭请求：托盘不可用，显示退出确认");
+            // 无托盘时检测平台/桌面环境并记录（P1-5）。
+            let availability = tray::availability();
+            log_ui(
+                "WARN",
+                &format!(
+                    "窗口关闭请求：托盘不可用（{}），显示退出确认",
+                    availability.desktop
+                ),
+            );
             // 确保窗口重新可见。
             ui.show().ok();
             // 弹出退出确认框。
             ui.set_exit_dialog_visible(true);
-            // 说明无托盘时关闭即退出。
+            // 说明无托盘时关闭即退出，并附带检测到的桌面环境。
             ui.set_exit_message(
-                "当前环境没有系统托盘，关闭窗口不会退出；请确认是否停止服务并退出。".into(),
+                format!(
+                    "当前环境没有系统托盘（{}）。关闭窗口不会退出；请确认是否停止服务并退出。",
+                    availability.desktop
+                )
+                .into(),
             );
         }
         // 无托盘时必须保持窗口可见，否则用户无法再唤回界面。
@@ -1107,6 +1167,89 @@ fn spawn_project_config_dir(weak: slint::Weak<AppWindow>, launcher: Arc<AgentLau
     });
 }
 
+// 打开数据根目录（诊断页）。
+fn spawn_data_directory(weak: slint::Weak<AppWindow>, launcher: Arc<AgentLauncher>) {
+    // 目录操作放到独立线程执行。
+    std::thread::spawn(move || {
+        // 先确保 Agent 在运行。
+        let _ = launcher.ensure_running();
+        // 请求 Agent 打开数据目录。
+        if let Err(error) = ipc::call(Method::DiagnosticsOpenDataDirectory, Map::new()) {
+            // 拼装失败提示。
+            let message = format!("打开数据目录失败：{error}");
+            // 回到界面线程展示错误。
+            let _ = slint::invoke_from_event_loop(move || {
+                // 窗口仍存在时才提示。
+                if let Some(ui) = weak.upgrade() {
+                    notify_user(&ui, "DevKit · 诊断", &message);
+                }
+            });
+        }
+    });
+}
+
+// 加载诊断信息并写入 Settings 页。
+fn spawn_diagnostics_load(weak: slint::Weak<AppWindow>, launcher: Arc<AgentLauncher>) {
+    // 诊断信息拉取放到独立线程执行。
+    std::thread::spawn(move || {
+        // 先确保 Agent 在运行。
+        let _ = launcher.ensure_running();
+        // 拉取诊断快照。
+        let snapshot = view_model::load_diagnostics();
+        // 回到界面线程应用快照。
+        let _ = slint::invoke_from_event_loop(move || {
+            // 窗口仍存在时才更新。
+            if let Some(ui) = weak.upgrade() {
+                apply_diagnostics(&ui, &snapshot);
+            }
+        });
+    });
+}
+
+// 把诊断快照写入界面属性。
+fn apply_diagnostics(ui: &AppWindow, snapshot: &view_model::DiagnosticsSnapshot) {
+    // 平台信息文本。
+    ui.set_diagnostic_platform(snapshot.platform.clone().into());
+    // 数据库路径与大小文本。
+    ui.set_diagnostic_database(snapshot.database.clone().into());
+    // 应用日志目录文本。
+    ui.set_diagnostic_logs_dir(snapshot.logs_dir.clone().into());
+    // 配置目录文本。
+    ui.set_diagnostic_config(snapshot.config.clone().into());
+    // 日志文件列表写入共享模型。
+    ui.set_diagnostic_logs(ModelRc::from(Rc::new(VecModel::from(
+        snapshot.log_files.clone(),
+    ))));
+}
+
+// 读取应用日志文件并弹出查看对话框。
+fn spawn_diagnostic_log_view(
+    weak: slint::Weak<AppWindow>,
+    file: String,
+    launcher: Arc<AgentLauncher>,
+) {
+    // 日志读取放到独立线程执行。
+    std::thread::spawn(move || {
+        // 先确保 Agent 在运行。
+        let _ = launcher.ensure_running();
+        // 读取日志尾部并拼接文本。
+        let body =
+            view_model::read_application_log(&file).unwrap_or_else(|error| error.to_string());
+        // 回到界面线程弹出查看对话框。
+        let _ = slint::invoke_from_event_loop(move || {
+            // 窗口仍存在时才更新。
+            if let Some(ui) = weak.upgrade() {
+                // 对话框标题为文件名。
+                ui.set_output_title(format!("应用日志 · {file}").into());
+                // 正文为日志尾部文本。
+                ui.set_output_body(body.into());
+                // 显示输出查看对话框（复用服务输出对话框）。
+                ui.set_output_dialog_visible(true);
+            }
+        });
+    });
+}
+
 // 对指定服务执行一次操作，并刷新界面。
 fn spawn_service_action(
     weak: slint::Weak<AppWindow>,
@@ -1250,11 +1393,7 @@ fn spawn_exit_keep_services(
 }
 
 // 批量服务操作：start_all / stop_all / restart_all。
-fn spawn_batch_action(
-    weak: slint::Weak<AppWindow>,
-    method: Method,
-    launcher: Arc<AgentLauncher>,
-) {
+fn spawn_batch_action(weak: slint::Weak<AppWindow>, method: Method, launcher: Arc<AgentLauncher>) {
     // 批量操作放后台线程，避免阻塞界面；克隆拉起器供刷新使用。
     let refresh_launcher = launcher.clone();
     std::thread::spawn(move || {
@@ -1284,7 +1423,11 @@ fn spawn_batch_action(
 }
 
 // 拉取服务输出与事件并弹出查看对话框。
-fn spawn_service_output(weak: slint::Weak<AppWindow>, service_id: String, launcher: Arc<AgentLauncher>) {
+fn spawn_service_output(
+    weak: slint::Weak<AppWindow>,
+    service_id: String,
+    launcher: Arc<AgentLauncher>,
+) {
     // 后台线程拉取数据。
     std::thread::spawn(move || {
         // 先确保 Agent 在运行。
@@ -1467,9 +1610,9 @@ fn force_terminate_agents() {
     }
     #[cfg(not(windows))]
     {
-        // 类 Unix 系统用 pkill 按命令行匹配结束进程。
+        // 类 Unix 系统用 pkill 按进程名精确匹配结束进程（P2：去掉 -f 子串匹配）。
         let _ = std::process::Command::new("pkill")
-            .args(["-9", "-f", "dev-kit-agent"])
+            .args(["-9", "-x", "dev-kit-agent"])
             .status();
     }
 }

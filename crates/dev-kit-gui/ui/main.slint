@@ -119,6 +119,16 @@ export struct ProjectRow {
     active: bool,
 }
 
+// 诊断日志文件行数据：Settings 页应用日志列表的每一行
+export struct DiagnosticLogRow {
+    // 日志文件名
+    name: string,
+    // 文件大小文本（如 1.2 MB）
+    size: string,
+    // 最近修改时间文本
+    modified: string,
+}
+
 // 左侧导航条目：序号 + 名称 + 可选标签，整行可点击
 component NavEntry inherits Rectangle {
     // 导航显示文字
@@ -528,6 +538,16 @@ export component AppWindow inherits Window {
     in property <[ProjectRow]> projects;
     // 项目配置文件路径文本
     in property <string> project-config-path;
+    // 诊断平台信息文本（OS / 架构 / 端点 / Agent 版本）
+    in property <string> diagnostic-platform: "—";
+    // 数据库路径与大小文本
+    in property <string> diagnostic-database: "—";
+    // 应用日志目录文本
+    in property <string> diagnostic-logs-dir: "—";
+    // 配置目录文本
+    in property <string> diagnostic-config: "—";
+    // 应用日志文件列表
+    in property <[DiagnosticLogRow]> diagnostic-logs;
     // 当前路由页索引
     in property <int> current-page: 0;
     // 退出确认对话框是否可见
@@ -611,6 +631,10 @@ export component AppWindow inherits Window {
     callback switch-project(string);
     // 打开项目配置文件所在目录
     callback open-project-config();
+    // 打开数据根目录（诊断页）
+    callback open-data-directory();
+    // 查看指定应用日志文件（诊断页）
+    callback view-diagnostic-log(string);
     // 请求退出（弹出确认框）
     callback request-exit();
     // 确认退出：0=最小化托盘 1=退出并保留服务（默认） 2=退出并停止全部；force 由 confirm-force-exit 承担
@@ -1404,7 +1428,7 @@ export component AppWindow inherits Window {
                                 ActionButton { text: "打开环境变量"; clicked => { navigate(6); } }
                             }
                         }
-                        // 数据与日志说明卡片
+                        // 平台诊断卡片
                         Card {
                             // 卡片内纵向布局
                             VerticalLayout {
@@ -1413,13 +1437,65 @@ export component AppWindow inherits Window {
                                 // 子元素间距
                                 spacing: 6px;
                                 // 卡片标题
-                                SectionTitle { text: "数据与日志"; }
-                                // 数据库位置
-                                MonoText { text: "DATABASE · database/devkit.db"; }
-                                // 应用日志位置
-                                MonoText { text: "LOGS · logs/application/YYYY-MM-DD.log"; }
-                                // 环境变量备份位置
-                                MonoText { text: "ENV BACKUP · logs/application/user-env-backup.json"; }
+                                SectionTitle { text: "平台诊断"; }
+                                // 平台信息（OS / 架构 / 端点 / Agent 版本）
+                                MonoText { text: diagnostic-platform; }
+                                // 数据库位置与大小
+                                MonoText { text: diagnostic-database; }
+                                // 应用日志目录
+                                MonoText { text: diagnostic-logs-dir; }
+                                // 配置目录
+                                MonoText { text: diagnostic-config; }
+                                // 打开数据根目录
+                                ActionButton { text: "打开数据目录"; clicked => { open-data-directory(); } }
+                            }
+                        }
+                        // 应用日志查看卡片
+                        Card {
+                            // 卡片内纵向布局
+                            VerticalLayout {
+                                // 内边距
+                                padding: 14px;
+                                // 子元素间距
+                                spacing: 8px;
+                                // 卡片标题
+                                SectionTitle { text: "应用日志"; }
+                                // 功能说明
+                                Text {
+                                    // 说明文本
+                                    text: "logs/application 下的应用日志，按修改时间倒序；点击查看读取最近 200 行。";
+                                    // 字号
+                                    font-size: 11px;
+                                    // 次要文字颜色
+                                    color: #6b6f78;
+                                    // 自动换行
+                                    wrap: word-wrap;
+                                }
+                                // 日志文件列表
+                                ListView {
+                                    // 遍历日志文件数据逐行渲染
+                                    for row in diagnostic-logs : Rectangle {
+                                        // 单行高度
+                                        height: 36px;
+                                        // 行内横向布局
+                                        HorizontalLayout {
+                                            // 左侧内边距
+                                            padding-left: 10px;
+                                            // 右侧内边距
+                                            padding-right: 10px;
+                                            // 列间距
+                                            spacing: 10px;
+                                            // 文件名单元格
+                                            Text { text: row.name; font-family: "Consolas"; font-size: 11px; font-weight: 600; color: #2a2d36; vertical-alignment: center; overflow: elide; }
+                                            // 文件大小单元格
+                                            MonoText { width: 90px; text: row.size; vertical-alignment: center; }
+                                            // 修改时间单元格
+                                            MonoText { width: 150px; text: row.modified; vertical-alignment: center; }
+                                            // 查看按钮
+                                            MiniButton { text: "查看"; clicked => { view-diagnostic-log(row.name); } }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

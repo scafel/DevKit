@@ -574,11 +574,7 @@ fn bootstrap_verifies_residual_pids_and_marks_unknown() {
     let runtime = Runtime::new(database, &root);
     runtime.repositories().unwrap();
     // 取服务类包任一版本标识，供服务记录外键使用。
-    let version_id = runtime
-        .packages(Some(PackageCategory::Service))
-        .unwrap()[0]
-        .versions[0]
-        .id;
+    let version_id = runtime.packages(Some(PackageCategory::Service)).unwrap()[0].versions[0].id;
     // 释放运行时，关闭数据库连接。
     drop(runtime);
 
@@ -750,9 +746,7 @@ fn switch_version_promotes_target_with_single_active_swap() {
     assert_eq!(second_status, PackageVersionStatus::Available);
 
     // 再切回 2.0.0（此时为 available）应同样成功，验证双向可切换。
-    let switched = runtime
-        .switch_service_version(service_id, second)
-        .unwrap();
+    let switched = runtime.switch_service_version(service_id, second).unwrap();
     assert_eq!(switched.version, "2.0.0");
 
     // 清理临时目录。
@@ -816,7 +810,9 @@ fn switch_version_rejects_missing_version_directory() {
     std::fs::remove_dir_all(root.join("repositories/services/demo/1.0.0")).unwrap();
 
     // 切换到目录缺失的 1.0.0 应被拒绝。
-    let error = runtime.switch_service_version(service_id, first).unwrap_err();
+    let error = runtime
+        .switch_service_version(service_id, first)
+        .unwrap_err();
     assert_eq!(error.code, ErrorCode::ServiceNotInstalled);
 
     // 清理临时目录。

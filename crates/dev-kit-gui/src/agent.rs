@@ -250,8 +250,12 @@ fn running_agent_probe() -> Option<(String, u32)> {
         .and_then(|root| root.as_str())
         .unwrap_or_default()
         .to_owned();
-    // 读取进程号，缺失时记为 0。
-    let pid = agent.get("pid").and_then(|pid| pid.as_u64()).unwrap_or(0) as u32;
+    // 读取进程号，缺失或越界时记为 0（P2：u64→u32 截断改 try_from）。
+    let pid = agent
+        .get("pid")
+        .and_then(|pid| pid.as_u64())
+        .and_then(|pid| u32::try_from(pid).ok())
+        .unwrap_or(0);
     // 返回数据根与进程号。
     Some((root, pid))
 }
@@ -286,6 +290,12 @@ fn terminate_agent_process(pid: u32) {
     // Windows 使用 taskkill 结束进程。
     #[cfg(windows)]
     {
+        // 先核验映像路径，防止 PID 复用误杀无关进程（P2，契约 §3.5 身份语义）。
+        if !is_dev_kit_agent(pid) {
+            // 映像不符时放弃强杀并记录。
+            log("WARN", &format!("进程 {pid} 映像不符，跳过强制结束"));
+            return;
+        }
         // 引入空标准流设置，避免弹窗与多余输出。
         use std::process::Stdio;
         // 调用 taskkill 强制结束指定进程。
@@ -303,6 +313,16 @@ fn terminate_agent_process(pid: u32) {
             .args(["-9", &pid.to_string()])
             .status();
     }
+}
+
+// Windows 下核验进程映像文件名是否为 dev-kit-agent.exe；
+// 打开进程失败或映像无法读取时一律返回 false，宁可不杀。
+// 实现下沉 core（NFR-008）：`dev_kit_core::platform::process::image_name`。
+#[cfg(windows)]
+fn is_dev_kit_agent(pid: u32) -> bool {
+    // 取映像文件名并与本应用分发的 Agent 精确比对。
+    dev_kit_core::platform::process::image_name(pid)
+        .is_some_and(|name| name.eq_ignore_ascii_case("dev-kit-agent.exe"))
 }
 
 /// 写入解压目录下的应用日志；GUI 无控制台，错误不能只靠 stderr。

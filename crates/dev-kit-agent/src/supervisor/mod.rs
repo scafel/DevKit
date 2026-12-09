@@ -2,7 +2,8 @@
 //!
 //! 所属层：dev-kit-agent 的服务生命周期层，向上被 router/runtime 调用。
 //!
-//! 不做自动强杀；到停止流程第 60 秒才由 GUI 呈现"强制退出"按钮（I-01）。
+//! 不做自动强杀；停止宽限 30 秒超时后保持 Stopping，
+//! 强制退出须用户显式调用 `service.force_exit`（I-01）。
 //! 服务命令来源：Manifest 的 `versions.service` 与 `commands`，不设独立配置文件。
 //!
 //! B15 语义：已在 Running 的服务再次 start 直接返回 accepted 且不做动作；

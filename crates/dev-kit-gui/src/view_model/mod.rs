@@ -669,3 +669,120 @@ fn format_time(timestamp_ms: i64) -> String {
         seconds % 60
     )
 }
+
+/// 诊断快照：平台信息、目录路径与应用日志文件列表（FR-012 Settings 页）。
+pub struct DiagnosticsSnapshot {
+    /// 平台信息文本（OS / 架构 / 端点 / Agent 版本）。
+    pub platform: String,
+    /// 数据库路径与大小文本。
+    pub database: String,
+    /// 应用日志目录文本。
+    pub logs_dir: String,
+    /// 配置目录文本。
+    pub config: String,
+    /// 应用日志文件列表（按修改时间倒序）。
+    pub log_files: Vec<crate::DiagnosticLogRow>,
+}
+
+/// 拉取平台诊断信息与日志文件列表；失败时返回全空快照。
+pub fn load_diagnostics() -> DiagnosticsSnapshot {
+    // 查询诊断信息。
+    let Ok(info) = ipc::call(Method::DiagnosticsInfo, Map::new()) else {
+        // 失败时返回空快照，界面显示占位文本。
+        return DiagnosticsSnapshot {
+            platform: "—".to_owned(),
+            database: "—".to_owned(),
+            logs_dir: "—".to_owned(),
+            config: "—".to_owned(),
+            log_files: Vec::new(),
+        };
+    };
+    // 平台段落：OS / 架构 / 端点 / Agent 版本。
+    let platform = info["platform"]
+        .as_object()
+        .map(|platform| {
+            format!(
+                "{} · {} · Agent v{} · {}",
+                platform["os"].as_str().unwrap_or("?"),
+                platform["arch"].as_str().unwrap_or("?"),
+                platform["agent_version"].as_str().unwrap_or("?"),
+                platform["endpoint"].as_str().unwrap_or("?")
+            )
+        })
+        .unwrap_or_else(|| "—".to_owned());
+    // 数据库段落：路径 + 大小。
+    let database = format!(
+        "DATABASE · {} · {}",
+        info["database"]["path"].as_str().unwrap_or("—"),
+        format_bytes(info["database"]["size_bytes"].as_u64().unwrap_or(0))
+    );
+    // 日志与配置目录段落。
+    let logs_dir = format!(
+        "LOGS · {}",
+        info["logs"]["directory"].as_str().unwrap_or("—")
+    );
+    let config = format!(
+        "CONFIG · {}",
+        info["config"]["path"].as_str().unwrap_or("—")
+    );
+    // 日志文件列表：名称、大小、修改时间（Agent 已按修改时间倒序）。
+    let log_files: Vec<crate::DiagnosticLogRow> = info["logs"]["files"]
+        .as_array()
+        .map(|files| {
+            files
+                .iter()
+                .map(|file| crate::DiagnosticLogRow {
+                    name: file["name"].as_str().unwrap_or("?").to_owned().into(),
+                    size: format_bytes(file["size_bytes"].as_u64().unwrap_or(0)).into(),
+                    modified: format_time(file["modified_at"].as_i64().unwrap_or(0)).into(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    DiagnosticsSnapshot {
+        platform,
+        database,
+        logs_dir,
+        config,
+        log_files,
+    }
+}
+
+/// 读取应用日志文件尾部（最近 200 行）并拼接为文本。
+pub fn read_application_log(file: &str) -> Result<String, IpcError> {
+    // 组装读取参数：文件名 + 尾部行数。
+    let params = Map::from_iter([
+        ("file".to_owned(), Value::from(file)),
+        ("tail_lines".to_owned(), Value::from(200)),
+    ]);
+    // 调用诊断读取接口。
+    let result = ipc::call(Method::DiagnosticsReadLog, params)?;
+    // 把行数组拼回文本。
+    Ok(result["lines"]
+        .as_array()
+        .map(|lines| {
+            lines
+                .iter()
+                .map(|line| line.as_str().unwrap_or_default())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default())
+}
+
+// 把字节数格式化为可读大小（B / KB / MB / GB）。
+fn format_bytes(bytes: u64) -> String {
+    // 按量级选择单位，保留一位小数。
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}

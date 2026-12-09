@@ -40,6 +40,8 @@ pub const MAX_MESSAGE_BYTES: usize = 10 * 1024 * 1024;
 pub const MAX_CONNECTIONS: usize = 8;
 /// 请求处理超时（B13）。
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// 订阅单次写超时（P2）：慢消费者长时间不读取时断开连接，释放并发槽位。
+pub const SUBSCRIBE_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// 服务端配置。
 #[derive(Debug, Clone)]
@@ -269,8 +271,10 @@ impl<H: Handler> IpcServer<H> {
         ack.protocol_version = PROTOCOL_VERSION;
         // 回填请求号，便于客户端匹配订阅请求。
         ack.request_id = request_id;
-        // 先写订阅确认响应。
-        write_response(writer, &ack).await?;
+        // 先写订阅确认响应；同样受写超时保护，避免慢消费者拖住连接。
+        tokio::time::timeout(SUBSCRIBE_WRITE_TIMEOUT, write_response(writer, &ack))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "订阅确认写超时"))??;
         // 订阅被拒绝时不再进入推送循环。
         if !ack.ok {
             // 直接结束连接。
@@ -302,8 +306,17 @@ impl<H: Handler> IpcServer<H> {
                         let mut event = event.clone();
                         // 统一写入当前协议版本。
                         event.protocol_version = PROTOCOL_VERSION;
-                        // 以一行 NDJSON 写出事件。
-                        write_event(writer, &event).await?;
+                        // 单条写超时（P2）：慢消费者读不动时断开，释放连接槽位。
+                        let result = tokio::time::timeout(
+                            SUBSCRIBE_WRITE_TIMEOUT,
+                            write_event(writer, &event),
+                        )
+                        .await;
+                        // 写超时按连接不可用处理，直接结束订阅。
+                        match result {
+                            Ok(inner) => inner?,
+                            Err(_) => return Ok(()),
+                        }
                     }
                 }
                 // 客户端发来任何数据或 EOF 都视为断开。
@@ -951,8 +964,9 @@ mod tests {
         // 预先生成请求号用于断言回带。
         let request_id = Uuid::new_v4();
         // 构造缺 params 的合法请求行。
-        let payload =
-            format!("{{\"protocol_version\":1,\"request_id\":\"{request_id}\",\"method\":\"system.ping\"}}\n");
+        let payload = format!(
+            "{{\"protocol_version\":1,\"request_id\":\"{request_id}\",\"method\":\"system.ping\"}}\n"
+        );
         // 写出请求。
         write_half.write_all(payload.as_bytes()).await.unwrap();
         // 刷新确保服务端读到。

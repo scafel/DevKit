@@ -15,6 +15,8 @@ use dev_kit_core::domain::{
 };
 use dev_kit_core::error::ErrorCode;
 use dev_kit_core::manifest;
+// 版本号自然比较下沉 core 后共用（P2）。
+use dev_kit_core::version::compare as compare_version_text;
 use serde_json::{Value, json};
 
 use crate::router::BackendError;
@@ -163,7 +165,14 @@ pub(crate) fn commit_scan(
             // 逐包登记；任一数据库错误按既有语义中止整个扫描。
             for pending in &draft.packages {
                 // 写入该包的包记录、版本记录并清理过期版本。
-                commit_package(database, repository, root, draft.now, pending, &mut version_count)?;
+                commit_package(
+                    database,
+                    repository,
+                    root,
+                    draft.now,
+                    pending,
+                    &mut version_count,
+                )?;
                 // 累计本次扫描的包数量。
                 package_count += 1;
             }
@@ -334,30 +343,32 @@ fn scan_category_files(
     std::thread::scope(|scope| {
         // 最多 SCAN_THREADS 个工作线程。
         for _ in 0..SCAN_THREADS {
-            scope.spawn(|| loop {
-                // 超时后各线程停止领取新任务。
-                if started.elapsed() >= SCAN_TIMEOUT {
-                    break;
-                }
-                // 原子领取下一个包目录下标。
-                let index = cursor.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                // 下标耗尽即退出。
-                let Some(package_dir) = package_dirs.get(index) else {
-                    break;
-                };
-                // 逐包解析（发现清单、读 Manifest），结果写入共享容器。
-                match scan_single_package(package_dir, category) {
-                    // 成功则收集待登记包。
-                    Ok(Some(pending)) => {
-                        if let Ok(mut guard) = results.lock() {
-                            guard.0.push(pending);
-                        }
+            scope.spawn(|| {
+                loop {
+                    // 超时后各线程停止领取新任务。
+                    if started.elapsed() >= SCAN_TIMEOUT {
+                        break;
                     }
-                    // 解析失败收集错误。
-                    Ok(None) => {}
-                    Err((path, code, message)) => {
-                        if let Ok(mut guard) = results.lock() {
-                            push_error(&mut guard.1, &path, code, message);
+                    // 原子领取下一个包目录下标。
+                    let index = cursor.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    // 下标耗尽即退出。
+                    let Some(package_dir) = package_dirs.get(index) else {
+                        break;
+                    };
+                    // 逐包解析（发现清单、读 Manifest），结果写入共享容器。
+                    match scan_single_package(package_dir, category) {
+                        // 成功则收集待登记包。
+                        Ok(Some(pending)) => {
+                            if let Ok(mut guard) = results.lock() {
+                                guard.0.push(pending);
+                            }
+                        }
+                        // 解析失败收集错误。
+                        Ok(None) => {}
+                        Err((path, code, message)) => {
+                            if let Ok(mut guard) = results.lock() {
+                                push_error(&mut guard.1, &path, code, message);
+                            }
                         }
                     }
                 }
@@ -370,12 +381,8 @@ fn scan_category_files(
     // 错误并入调用方容器。
     errors.extend(local_errors);
     // 按包清单 id 排序，保证登记顺序稳定。
-    pending_packages.sort_by(|left, right| {
-        left.manifest
-            .package
-            .id
-            .cmp(&right.manifest.package.id)
-    });
+    pending_packages
+        .sort_by(|left, right| left.manifest.package.id.cmp(&right.manifest.package.id));
     pending_packages
 }
 
@@ -430,13 +437,8 @@ fn scan_single_package(
     }
 
     // 解析 Manifest；解析失败只影响当前包。
-    let manifest = manifest::load(&manifest_path).map_err(|error| {
-        (
-            manifest_path.clone(),
-            error.code,
-            error.message,
-        )
-    })?;
+    let manifest = manifest::load(&manifest_path)
+        .map_err(|error| (manifest_path.clone(), error.code, error.message))?;
 
     // 清单声明的分类必须与所在目录一致，防止放错位置。
     if manifest.package.category != category {
@@ -468,9 +470,7 @@ fn scan_single_package(
     let default_version = manifest
         .versions
         .iter()
-        .filter(|entry| {
-            version_dir_for(package_dir, &discovered_roots, &entry.version).is_dir()
-        })
+        .filter(|entry| version_dir_for(package_dir, &discovered_roots, &entry.version).is_dir())
         .map(|entry| entry.version.clone())
         .max_by(|left, right| compare_version_text(left, right));
     // 逐版本收集磁盘事实，供阶段二登记。
@@ -483,7 +483,8 @@ fn scan_single_package(
             // 判断目录是否真实存在，决定默认激活资格。
             let version_exists = version_dir.is_dir();
             // 版本目录内若有独立清单则以其为准确认资源声明。
-            let manifest_file = find_manifest(&version_dir).unwrap_or_else(|| manifest_path.clone());
+            let manifest_file =
+                find_manifest(&version_dir).unwrap_or_else(|| manifest_path.clone());
             PendingVersion {
                 version: entry.version.clone(),
                 version_dir,
@@ -762,34 +763,6 @@ fn version_dir_for(package_dir: &Path, roots: &HashMap<String, PathBuf>, version
         // 未声明时按版本号同名子目录推断。
         None => package_dir.join(version),
     }
-}
-
-/// 版本号自然比较：数字段按数值比较，其余按字典序。
-fn compare_version_text(left: &str, right: &str) -> std::cmp::Ordering {
-    // 把版本串按非字母数字字符切分为可比片段。
-    let segments = |text: &str| {
-        text.split(|character: char| !character.is_ascii_alphanumeric())
-            .filter(|segment| !segment.is_empty())
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
-    };
-    // 分别切分两侧版本串。
-    let left = segments(left);
-    let right = segments(right);
-    // 逐段比较，遇到差异立即返回结果。
-    for (left_segment, right_segment) in left.iter().zip(right.iter()) {
-        // 两侧都能解析为数字时按数值比较，否则按字典序。
-        let ordering = match (left_segment.parse::<u64>(), right_segment.parse::<u64>()) {
-            (Ok(left_number), Ok(right_number)) => left_number.cmp(&right_number),
-            _ => left_segment.cmp(right_segment),
-        };
-        // 该段存在差异即确定整体顺序。
-        if ordering != std::cmp::Ordering::Equal {
-            return ordering;
-        }
-    }
-    // 前缀相同时段数更多者视为更大。
-    left.len().cmp(&right.len())
 }
 
 /// 已存在的自动生成清单按目录重建；保留用户手工创建的清单不动。

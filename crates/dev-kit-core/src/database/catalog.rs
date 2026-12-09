@@ -261,7 +261,7 @@ impl Database {
 
     // 查询全部包版本，按包标识与版本排序。
     pub fn list_package_versions(&self) -> Result<Vec<PackageVersion>, DatabaseError> {
-        // 预编译查询语句。
+        // 预编译查询语句（版本自然排序在内存中完成，SQL 只做稳定分组）。
         let mut statement = self
             .connection
             .prepare(
@@ -291,7 +291,17 @@ impl Database {
             .collect::<Result<Vec<_>, _>>()
             .map_err(query_error)?;
         // 转换为领域实体。
-        rows.into_iter().map(RawVersion::into_version).collect()
+        let mut versions: Vec<PackageVersion> = rows
+            .into_iter()
+            .map(RawVersion::into_version)
+            .collect::<Result<_, _>>()?;
+        // 版本号按自然顺序比较（1.10.0 > 1.9.0），SQL 字典序仅作稳定分组。
+        versions.sort_by(|left, right| {
+            left.package_id
+                .cmp(&right.package_id)
+                .then_with(|| crate::version::compare(&left.version, &right.version))
+        });
+        Ok(versions)
     }
 
     // 按来源与包标识查询单个包。

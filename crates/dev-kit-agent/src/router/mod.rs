@@ -561,6 +561,48 @@ pub trait ServiceRuntime: Send + Sync {
         // 默认退化为只读查询，不产生写入副作用。
         self.environment()
     }
+
+    /// 从托管备份恢复用户环境变量；`backup` 缺省为最近一次备份。
+    fn rollback_environment(&self, _backup: Option<&str>) -> Result<Value, BackendError> {
+        // 默认实现报告当前平台不支持回滚。
+        Err(BackendError::new(
+            ErrorCode::EnvironmentScopeUnsupported,
+            "当前平台不支持环境变量回滚",
+            false,
+        ))
+    }
+
+    /// 汇总平台诊断与数据目录信息。
+    fn diagnostics_info(&self) -> Result<Value, BackendError> {
+        // 默认返回空结构的诊断信息。
+        Ok(json!({
+            "root": "",
+            "platform": { "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "endpoint": "", "agent_version": "" },
+            "database": { "path": "", "size_bytes": 0 },
+            "logs": { "directory": "", "files": [] },
+            "config": { "path": "" },
+        }))
+    }
+
+    /// 读取应用日志文件尾部；`tail_lines` 为 1..=1000。
+    fn diagnostics_read_log(&self, _file: &str, _tail_lines: u32) -> Result<Value, BackendError> {
+        // 默认实现报告日志文件不存在。
+        Err(BackendError::new(
+            ErrorCode::StorageNotFound,
+            "日志文件不存在",
+            false,
+        ))
+    }
+
+    /// 在文件管理器中打开数据目录。
+    fn diagnostics_open_data_directory(&self) -> Result<(), BackendError> {
+        // 默认实现报告数据目录不可用。
+        Err(BackendError::new(
+            ErrorCode::RepositoryAccessDenied,
+            "数据目录不可用",
+            false,
+        ))
+    }
 }
 
 /// 尚未接入 Manifest/存储/监督器时的空运行时。
@@ -806,6 +848,12 @@ impl<R: ServiceRuntime> Router<R> {
             Method::EnvironmentApplyEntry => self.environment_apply_entry(&request.params),
             // 从当前用户环境移除单条环境变量。
             Method::EnvironmentRemoveEntry => self.environment_remove_entry(&request.params),
+            Method::EnvironmentRollback => self.environment_rollback(&request.params),
+            Method::DiagnosticsInfo => self.diagnostics_info(&request.params),
+            Method::DiagnosticsReadLog => self.diagnostics_read_log(&request.params),
+            Method::DiagnosticsOpenDataDirectory => {
+                self.diagnostics_open_data_directory(&request.params)
+            }
             // 列出项目环境配置。
             Method::ProjectList => self.project_list(&request.params),
             // 切换项目环境。
@@ -1267,7 +1315,73 @@ impl<R: ServiceRuntime> Router<R> {
         // 确认无未知参数。
         params.finish()?;
         // 委托运行时移除单条变量并返回最新报告。
-        serialize(self.runtime.remove_environment_entry(&name, &value, force)?)
+        serialize(
+            self.runtime
+                .remove_environment_entry(&name, &value, force)?,
+        )
+    }
+
+    // 处理 environment.rollback：从托管备份恢复用户环境变量。
+    fn environment_rollback(&self, params: &Map<String, Value>) -> Result<Value, BackendError> {
+        // 包装参数读取器。
+        let mut params = Params::new(params);
+        // 读取可选的备份标识；缺省恢复最近一次备份。
+        let backup = params.take_optional_string("backup")?;
+        // 确认无未知参数。
+        params.finish()?;
+        // 备份标识只能是毫秒时间戳或 latest，其余取值拒绝（防路径注入）。
+        if let Some(backup) = backup.as_deref()
+            && !backup.eq_ignore_ascii_case("latest")
+            && !backup.chars().all(|character| character.is_ascii_digit())
+        {
+            return Err(BackendError::new(
+                ErrorCode::ValidationParamOutOfRange,
+                "backup 必须是 latest 或毫秒时间戳",
+                false,
+            ));
+        }
+        // 委托运行时执行回滚。
+        self.runtime.rollback_environment(backup.as_deref())
+    }
+
+    // 处理 diagnostics.info：返回平台诊断与数据目录信息。
+    fn diagnostics_info(&self, params: &Map<String, Value>) -> Result<Value, BackendError> {
+        // 该方法不接受任何参数。
+        Params::new(params).finish()?;
+        // 委托运行时汇总诊断信息。
+        self.runtime.diagnostics_info()
+    }
+
+    // 处理 diagnostics.readLog：读取应用日志文件尾部。
+    fn diagnostics_read_log(&self, params: &Map<String, Value>) -> Result<Value, BackendError> {
+        // 包装参数读取器。
+        let mut params = Params::new(params);
+        // 读取日志文件名（纯文件名，不含路径）。
+        let file = params.take_string("file")?;
+        // 读取可选行数（默认 200）。
+        let tail_lines = params.take_optional_u32("tail_lines")?.unwrap_or(200);
+        // 确认无未知参数。
+        params.finish()?;
+        // 行数必须落在 1..=1000 之间。
+        if tail_lines == 0 || tail_lines > 1000 {
+            // 越界时返回参数越界错误。
+            return Err(out_of_range("tail_lines"));
+        }
+        // 委托运行时读取日志尾部。
+        self.runtime.diagnostics_read_log(&file, tail_lines)
+    }
+
+    // 处理 diagnostics.openDataDirectory：打开数据目录。
+    fn diagnostics_open_data_directory(
+        &self,
+        params: &Map<String, Value>,
+    ) -> Result<Value, BackendError> {
+        // 该方法不接受任何参数。
+        Params::new(params).finish()?;
+        // 请求运行时打开数据目录。
+        self.runtime.diagnostics_open_data_directory()?;
+        // 返回已打开标记。
+        Ok(json!({ "opened": true }))
     }
 
     // 处理 project.list：返回项目环境目录。
@@ -1676,6 +1790,21 @@ mod tests {
         fn service(&self, service_id: Uuid) -> Option<ServiceView> {
             // 用 then 避免不必要的克隆。
             (self.service.id == service_id).then(|| self.service.clone())
+        }
+
+        // 模拟回滚成功，返回恢复条目数与备份标识。
+        fn rollback_environment(&self, backup: Option<&str>) -> Result<Value, BackendError> {
+            // 备份标识缺省为 latest。
+            Ok(json!({ "restored": 1, "backup": backup.unwrap_or("latest") }))
+        }
+
+        // 模拟日志读取成功。
+        fn diagnostics_read_log(
+            &self,
+            file: &str,
+            _tail_lines: u32,
+        ) -> Result<Value, BackendError> {
+            Ok(json!({ "file": file, "lines": ["line"] }))
         }
 
         // 模拟启动：运行中返回空操作，否则返回新的操作号。
@@ -2131,6 +2260,103 @@ mod tests {
             &router,
             Method::EnvironmentRemoveEntry,
             json!({ "name": "JAVA_HOME", "value": "x", "extra": 1 }),
+        )
+        .await;
+        assert!(!response.ok);
+    }
+
+    #[tokio::test]
+    async fn environment_rollback_validates_backup_identifier() {
+        // 构造运行态的假运行时。
+        let runtime = FakeRuntime::new(ServiceStatus::Running);
+        // 用假运行时创建路由器。
+        let router = Router::new(runtime, "logs/test.log");
+
+        // 缺省参数（最近一次备份）应通过参数校验。
+        let response = call(&router, Method::EnvironmentRollback, json!({})).await;
+        assert!(response.ok);
+
+        // latest 与纯数字时间戳都应通过。
+        let response = call(
+            &router,
+            Method::EnvironmentRollback,
+            json!({ "backup": "latest" }),
+        )
+        .await;
+        assert!(response.ok);
+        let response = call(
+            &router,
+            Method::EnvironmentRollback,
+            json!({ "backup": "1733634000000" }),
+        )
+        .await;
+        assert!(response.ok);
+
+        // 非数字非 latest 的取值应被拒绝（防路径注入）。
+        let response = call(
+            &router,
+            Method::EnvironmentRollback,
+            json!({ "backup": "../../etc" }),
+        )
+        .await;
+        assert!(!response.ok);
+
+        // 未知参数仍应被拒绝。
+        let response = call(
+            &router,
+            Method::EnvironmentRollback,
+            json!({ "backup": "latest", "extra": 1 }),
+        )
+        .await;
+        assert!(!response.ok);
+    }
+
+    #[tokio::test]
+    async fn diagnostics_read_log_validates_tail_lines() {
+        // 构造运行态的假运行时。
+        let runtime = FakeRuntime::new(ServiceStatus::Running);
+        // 用假运行时创建路由器。
+        let router = Router::new(runtime, "logs/test.log");
+
+        // 缺省行数（200）应通过参数校验。
+        let response = call(
+            &router,
+            Method::DiagnosticsReadLog,
+            json!({ "file": "2026-12-08.log" }),
+        )
+        .await;
+        assert!(response.ok);
+
+        // 合法行数范围 1..=1000 应通过。
+        let response = call(
+            &router,
+            Method::DiagnosticsReadLog,
+            json!({ "file": "2026-12-08.log", "tail_lines": 1000 }),
+        )
+        .await;
+        assert!(response.ok);
+
+        // 行数 0 与超上限应被拒绝。
+        let response = call(
+            &router,
+            Method::DiagnosticsReadLog,
+            json!({ "file": "2026-12-08.log", "tail_lines": 0 }),
+        )
+        .await;
+        assert!(!response.ok);
+        let response = call(
+            &router,
+            Method::DiagnosticsReadLog,
+            json!({ "file": "2026-12-08.log", "tail_lines": 1001 }),
+        )
+        .await;
+        assert!(!response.ok);
+
+        // 未知参数仍应被拒绝。
+        let response = call(
+            &router,
+            Method::DiagnosticsReadLog,
+            json!({ "file": "2026-12-08.log", "extra": 1 }),
         )
         .await;
         assert!(!response.ok);
