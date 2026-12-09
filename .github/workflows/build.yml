@@ -17,9 +17,10 @@ on:
 permissions:
   contents: read
 
+# Do not cancel an active build when another commit is pushed.
 concurrency:
-  group: devkit-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -28,23 +29,25 @@ jobs:
 
     strategy:
       fail-fast: false
+
       matrix:
         include:
           - os: windows-latest
             artifact: devkit-windows
-            extension: exe
 
           - os: ubuntu-24.04
             artifact: devkit-linux
-            extension: linux
 
           - os: macos-latest
             artifact: devkit-macos
-            extension: macos
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
+
+      # Keep the remaining Rust build steps
+      # from your existing workflow here.
+
 
       - name: Install Rust 1.100.0
         uses: dtolnay/rust-toolchain@1.100.0
