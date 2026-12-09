@@ -1,0 +1,177 @@
+
+name: DevKit Build and Release
+
+on:
+  push:
+    branches:
+      - master
+    tags:
+      - "v*"
+
+  pull_request:
+    branches:
+      - master
+
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build and Package (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows
+            archive: zip
+
+          - os: ubuntu-24.04
+            platform: linux
+            archive: zip
+
+          - os: macos-latest
+            platform: macos
+            archive: zip
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            pkg-config \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libegl1-mesa-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            zip
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --locked
+
+      - name: Run tests
+        run: cargo test --workspace --locked
+
+      - name: Build release
+        run: cargo build --workspace --release --locked
+
+      - name: Prepare Windows package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $package = "dist/DevKit"
+          New-Item -ItemType Directory -Force -Path $package
+
+          Copy-Item target/release/dev-kit.exe $package/
+          Copy-Item target/release/dev-kit-agent.exe $package/
+          Copy-Item README.md $package/
+
+          @"
+          DevKit Windows
+
+          1. Extract this ZIP.
+          2. Run dev-kit.exe to start the GUI.
+          3. The GUI uses dev-kit-agent.exe as its background process.
+
+          Keep both executables in the same directory.
+          "@ | Set-Content "$package/RUNNING.txt"
+
+          Compress-Archive -Path "$package/*" `
+            -DestinationPath "DevKit-${{ github.ref_name }}-windows.zip"
+
+      - name: Prepare Linux package
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p dist/DevKit
+
+          cp target/release/dev-kit dist/DevKit/
+          cp target/release/dev-kit-agent dist/DevKit/
+          cp README.md dist/DevKit/
+
+          cat > dist/DevKit/RUNNING.txt <<'EOF'
+          DevKit Linux
+
+          1. Extract this ZIP.
+          2. Make the executables executable if necessary:
+             chmod +x dev-kit dev-kit-agent
+          3. Run ./dev-kit to start the GUI.
+
+          Keep both executables in the same directory.
+          Required Linux system libraries must be installed.
+          EOF
+
+          cd dist
+          zip -r "../DevKit-${{ github.ref_name }}-linux.zip" DevKit
+
+      - name: Prepare macOS package
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p dist/DevKit
+
+          cp target/release/dev-kit dist/DevKit/
+          cp target/release/dev-kit-agent dist/DevKit/
+          cp README.md dist/DevKit/
+
+          cat > dist/DevKit/RUNNING.txt <<'EOF'
+          DevKit macOS
+
+          1. Extract this ZIP.
+          2. Run chmod +x dev-kit dev-kit-agent if necessary.
+          3. Run ./dev-kit to start the GUI.
+
+          Keep both executables in the same directory.
+          EOF
+
+          cd dist
+          zip -r "../DevKit-${{ github.ref_name }}-macos.zip" DevKit
+
+      - name: Upload ZIP package
+        uses: actions/upload-artifact@v4
+        with:
+          name: DevKit-${{ github.ref_name }}-${{ matrix.platform }}
+          path: DevKit-${{ github.ref_name }}-${{ matrix.platform }}.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download all ZIP packages
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          pattern: DevKit-*
+          merge-multiple: true
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*.zip
+          generate_release_notes: true
