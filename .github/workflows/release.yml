@@ -97,10 +97,8 @@ jobs:
       - name: Upload ZIP package
         uses: actions/upload-artifact@v4
         with:
-          name: DevKit-Build-${{ github.run_id }} # 使用 run_id 确保唯一性，避免冲突
-          path: |
-            DevKit-windows.zip
-            DevKit-linux.zip
+          name: DevKit-${{ matrix.platform }}   # 关键：每个平台独立命名
+          path: DevKit-${{ matrix.platform }}.zip
           if-no-files-found: error
           retention-days: 14
 
@@ -117,9 +115,9 @@ jobs:
       - name: Download all ZIP packages
         uses: actions/download-artifact@v4
         with:
-          # 【关键修改】：精准下载当前运行 ID 的包，防止下载到其他分支的旧包
-          name: DevKit-Build-${{ github.run_id }} 
           path: release-assets
+          pattern: DevKit-*        # 匹配 DevKit-windows / DevKit-linux
+          merge-multiple: true     # 把多个 artifact 的内容合并到同一目录
 
       - name: Publish Release
         uses: softprops/action-gh-release@v2
