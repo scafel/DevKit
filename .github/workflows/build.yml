@@ -38,9 +38,6 @@ jobs:
           - os: ubuntu-24.04
             artifact: devkit-linux
 
-          - os: macos-latest
-            artifact: devkit-macos
-
     steps:
       - name: Checkout
         uses: actions/checkout@v5

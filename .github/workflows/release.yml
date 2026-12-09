@@ -34,10 +34,6 @@ jobs:
             platform: linux
             archive: zip
 
-          - os: macos-latest
-            platform: macos
-            archive: zip
-
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -125,28 +121,6 @@ jobs:
 
           cd dist
           zip -r "../DevKit-${{ github.ref_name }}-linux.zip" DevKit
-
-      - name: Prepare macOS package
-        if: runner.os == 'macOS'
-        run: |
-          mkdir -p dist/DevKit
-
-          cp target/release/dev-kit dist/DevKit/
-          cp target/release/dev-kit-agent dist/DevKit/
-          cp README.md dist/DevKit/
-
-          cat > dist/DevKit/RUNNING.txt <<'EOF'
-          DevKit macOS
-
-          1. Extract this ZIP.
-          2. Run chmod +x dev-kit dev-kit-agent if necessary.
-          3. Run ./dev-kit to start the GUI.
-
-          Keep both executables in the same directory.
-          EOF
-
-          cd dist
-          zip -r "../DevKit-${{ github.ref_name }}-macos.zip" DevKit
 
       - name: Upload ZIP package
         uses: actions/upload-artifact@v4
